@@ -119,5 +119,4 @@ The vrecord maintainers are:
 - Ben Turkus (@bturkus)
 - Annie Schwiekert (@aeschweik)
 - Andrew Weaver (@privatezero)
-
-Windows port, Qt6 GUI and cross-platform packages: Harry Munday (@harrypm)
+- Harry Munday (@harrypm) (Windows port, Qt6 GUI and cross-platform packages)
