@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "DeckLinkDiscovery.h"
+#include "PlayoutConversion.h"
 #include "LevelMeter.h"
 #include "VideoView.h"
 #include "VrecordOptions.h"
@@ -1213,6 +1214,9 @@ void MainWindow::buildUi() {
     m_filePlayAutoCheck = makeCheckBox(QStringLiteral("Auto-detect file format (play natively)"));
     m_filePlayAutoCheck->hide();   // folded into the output standard's "Auto" entry
     m_outputStandardCombo = makeCombo(QStringList{QStringLiteral("Auto (match file)")} + VrecordOptions::standards());
+    m_outputScalingCombo = makeCombo(PlayoutConversion::scalingChoices());
+    m_outputRateCombo = makeCombo(PlayoutConversion::rateChoices());
+    m_gpuDecodeCheck = makeCheckBox(QStringLiteral("GPU decode"));
     m_previewInfoText = new QPlainTextEdit(this);
     m_previewInfoText->setReadOnly(true);
     m_autosaveTimer = new QTimer(this);
@@ -1361,9 +1365,12 @@ void MainWindow::buildUi() {
     deviceGrid->setColumnStretch(0, 1);
     deviceGrid->setColumnStretch(1, 1);
     outputDeviceLayout->addLayout(deviceGrid);
-    auto* generatorBox = new QGroupBox(QStringLiteral("Signal / audio generator"), outputDeviceBox);
-    // one row: compact standard, then pattern and audio side by side
-    auto* generatorRow = new QHBoxLayout(generatorBox);
+    auto* generatorBox = new QGroupBox(QStringLiteral("Output standard, generator and file conversion"), outputDeviceBox);
+    // row 1: compact standard, pattern and audio; row 2: file playout conversion
+    auto* generatorLayout = new QVBoxLayout(generatorBox);
+    generatorLayout->setSpacing(4);
+    auto* generatorRow = new QHBoxLayout();
+    generatorLayout->addLayout(generatorRow);
     m_outputStandardCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_outputStandardCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     generatorRow->addWidget(new QLabel(QStringLiteral("Standard"), generatorBox));
@@ -1376,6 +1383,29 @@ void MainWindow::buildUi() {
     generatorRow->addWidget(m_testAudioCombo, 1);
     m_outputStandardCombo->setToolTip(QStringLiteral("Standard sent to the hardware output for file playout and the test signal.\n"
                                                      "Auto plays files in their native mode; relay on = the output follows the input."));
+    // file playout cross conversion: how a file that is not in the output
+    // mode gets there (size / aspect, frame rate; deinterlace and
+    // re-interlace follow the scan of the file and the output)
+    auto* conversionRow = new QHBoxLayout();
+    generatorLayout->addLayout(conversionRow);
+    conversionRow->addWidget(new QLabel(QStringLiteral("Scaling"), generatorBox));
+    conversionRow->addWidget(m_outputScalingCombo, 1);
+    conversionRow->addSpacing(8);
+    conversionRow->addWidget(new QLabel(QStringLiteral("Frame rate"), generatorBox));
+    conversionRow->addWidget(m_outputRateCombo, 1);
+    conversionRow->addSpacing(8);
+    conversionRow->addWidget(m_gpuDecodeCheck);
+    m_gpuDecodeCheck->setToolTip(QStringLiteral("Decode the playout file on the GPU (%1): far less CPU for HEVC / H.264 / 4K files.\n"
+                                                "Files or systems the GPU cannot decode fall back to the CPU automatically.\n"
+                                                "Scaling, deinterlacing and frame rate conversion stay on the CPU.").arg(Platform::gpuDecodeMethod()));
+    m_outputScalingCombo->setToolTip(QStringLiteral("A file whose size or shape differs from the output standard:\n"
+                                                    "Fit keeps the whole picture (black bars), Fill crops to fill the screen,\n"
+                                                    "Stretch fills the screen by distorting the picture.\n"
+                                                    "SD outputs use the Display Aspect Ratio setting."));
+    m_outputRateCombo->setToolTip(QStringLiteral("A file whose frame rate differs from the output standard:\n"
+                                                 "Nearest frame drops or repeats whole frames (sharp, judders),\n"
+                                                 "Frame blend mixes neighbouring frames (smoother, softer).\n"
+                                                 "Interlaced files are deinterlaced first; interlaced outputs get real fields."));
     outputDeviceLayout->addWidget(generatorBox);
     auto* outputPictureRow = new QHBoxLayout();
     outputPictureRow->addWidget(m_outputView, 1);
@@ -1722,13 +1752,35 @@ void MainWindow::buildUi() {
     connect(m_outputStandardCombo, &QComboBox::activated, this, [restartTestSignalIfRunning](int) {
         restartTestSignalIfRunning();
     });
+    // a running playout switches conversion at the frame it is on
+    const auto restartPlayoutIfRunning = [this] {
+        syncConfigFromUi();
+        if (!m_backend.isFileOutputActive()) {
+            return;
+        }
+        QString errorMessage;
+        if (!m_backend.restartFileOutput(m_config, &errorMessage)) {
+            showError(errorMessage);
+        }
+        updatePreviewButton();
+    };
+    connect(m_outputScalingCombo, &QComboBox::activated, this, [restartPlayoutIfRunning](int) {
+        restartPlayoutIfRunning();
+    });
+    connect(m_outputRateCombo, &QComboBox::activated, this, [restartPlayoutIfRunning](int) {
+        restartPlayoutIfRunning();
+    });
+    connect(m_gpuDecodeCheck, &QCheckBox::clicked, this, [restartPlayoutIfRunning](bool) {
+        restartPlayoutIfRunning();
+    });
     connect(m_testPatternCombo, &QComboBox::activated, this, [restartTestSignalIfRunning](int) {
         restartTestSignalIfRunning();
     });
     connect(m_testAudioCombo, &QComboBox::activated, this, [restartTestSignalIfRunning](int) {
         restartTestSignalIfRunning();
     });
-    connect(m_videoOutputDeviceCombo, &QComboBox::activated, this, [restartTestSignalIfRunning](int) {
+    connect(m_videoOutputDeviceCombo, &QComboBox::activated, this, [this, restartTestSignalIfRunning](int) {
+        updateOutputStandards();
         restartTestSignalIfRunning();
     });
     connect(m_relayDeviceCombo, &QComboBox::activated, this, [restartTestSignalIfRunning](int) {
@@ -1921,6 +1973,9 @@ void MainWindow::populateFromConfig() {
     m_previewRelayCheck->setChecked(m_config.value(QStringLiteral("PREVIEW_RELAY_CHOICE"), QStringLiteral("true")) == QStringLiteral("true"));
     m_filePlayAutoCheck->setChecked(m_config.value(QStringLiteral("FILEPLAY_AUTO_CHOICE"), QStringLiteral("true")) == QStringLiteral("true"));
     setChoice(m_outputStandardCombo, m_config.value(QStringLiteral("OUTPUT_STANDARD_CHOICE")), QStringLiteral("Auto (match file)"));
+    setChoice(m_outputScalingCombo, m_config.value(QStringLiteral("OUTPUT_SCALING_CHOICE")), PlayoutConversion::scalingChoices().first());
+    setChoice(m_outputRateCombo, m_config.value(QStringLiteral("OUTPUT_RATE_CONVERSION_CHOICE")), PlayoutConversion::rateChoices().first());
+    m_gpuDecodeCheck->setChecked(m_config.value(QStringLiteral("OUTPUT_GPU_DECODE_CHOICE"), QStringLiteral("true")) != QStringLiteral("false"));
     m_testSignalOutputCheck->setChecked(m_config.value(QStringLiteral("TEST_SIGNAL_OUTPUT_CHOICE")) == QStringLiteral("true"));
     m_mediaIdTypeEdit->setText(m_config.value(QStringLiteral("MEDIA_ID_TYPE")));
     m_webVttExtraEdit->setText(m_config.value(QStringLiteral("WEBVTT_EXTRA")));
@@ -1995,6 +2050,9 @@ void MainWindow::syncConfigFromUi() {
     m_config.setValue(QStringLiteral("INVERT_PHASE_4"), m_invertPhase4Check->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
     m_config.setValue(QStringLiteral("PREVIEW_RELAY_CHOICE"), m_previewRelayCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
     m_config.setValue(QStringLiteral("OUTPUT_STANDARD_CHOICE"), m_outputStandardCombo->currentText());
+    m_config.setValue(QStringLiteral("OUTPUT_SCALING_CHOICE"), m_outputScalingCombo->currentText());
+    m_config.setValue(QStringLiteral("OUTPUT_RATE_CONVERSION_CHOICE"), m_outputRateCombo->currentText());
+    m_config.setValue(QStringLiteral("OUTPUT_GPU_DECODE_CHOICE"), m_gpuDecodeCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
     // the shell's own file playback reads FILEPLAY_AUTO_CHOICE: Auto = native
     m_config.setValue(QStringLiteral("FILEPLAY_AUTO_CHOICE"), m_outputStandardCombo->currentIndex() == 0 ? QStringLiteral("true") : QStringLiteral("false"));
     m_config.setValue(QStringLiteral("TEST_SIGNAL_OUTPUT_CHOICE"), m_testSignalOutputCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
@@ -2044,6 +2102,44 @@ void MainWindow::populateDeckLinkCombo(const QVector<DeckLinkDeviceInfo>& device
         m_relayDeviceCombo->setCurrentIndex(0);
     }
     rebuildConnectorCombos();
+    m_outputModeCache.clear();   // a refresh may have found other hardware
+    updateOutputStandards();
+}
+
+void MainWindow::updateOutputStandards() {
+    const QString device = m_videoOutputDeviceCombo->currentData().toString();
+    QStringList modes;
+    if (!device.isEmpty()) {
+        auto cached = m_outputModeCache.find(device);
+        if (cached == m_outputModeCache.end()) {
+            cached = m_outputModeCache.insert(device, DeckLinkDiscovery::outputModeCodes(device));
+        }
+        modes = cached.value();
+    }
+    // no mode list (no card, driver query failed): offer every standard
+    QStringList items{QStringLiteral("Auto (match file)")};
+    for (const QString& standard : VrecordOptions::standards()) {
+        const VideoMode mode = VideoModes::forStandard(standard);
+        if (modes.isEmpty() || !mode.isValid() || modes.contains(mode.formatCode)) {
+            items << standard;
+        }
+    }
+    QStringList current;
+    for (int i = 0; i < m_outputStandardCombo->count(); ++i) {
+        current << m_outputStandardCombo->itemText(i);
+    }
+    if (current == items) {
+        return;
+    }
+    // the saved choice survives a device switch where it is supported;
+    // otherwise Auto (the playout would have to fall back anyway)
+    const QString selected = m_outputStandardCombo->count() > 0 ? m_outputStandardCombo->currentText()
+                                                                : m_config.value(QStringLiteral("OUTPUT_STANDARD_CHOICE"));
+    const QSignalBlocker blocker(m_outputStandardCombo);
+    m_outputStandardCombo->clear();
+    m_outputStandardCombo->addItems(items);
+    const int index = m_outputStandardCombo->findText(selected);
+    m_outputStandardCombo->setCurrentIndex(index >= 0 ? index : 0);
 }
 
 void MainWindow::rebuildConnectorCombos() {
@@ -2712,6 +2808,62 @@ QStringList MainWindow::runSelfTest() {
           m_deckLinkCombo->count() > 0,
           QStringLiteral("%1 devices").arg(m_deckLinkCombo->count()));
 
+    // output Standard list: only modes the selected output device reports
+    {
+        updateOutputStandards();
+        const QString device = m_videoOutputDeviceCombo->currentData().toString();
+        const QStringList modes = m_outputModeCache.value(device);
+        QStringList offered;
+        QStringList unsupported;
+        for (int i = 1; i < m_outputStandardCombo->count(); ++i) {
+            const QString standard = m_outputStandardCombo->itemText(i);
+            const QString code = VideoModes::forStandard(standard).formatCode;
+            offered << code;
+            if (!modes.isEmpty() && !modes.contains(code)) {
+                unsupported << standard;
+            }
+        }
+        check(QStringLiteral("Output Standard list hides modes the output device cannot play"),
+              m_outputStandardCombo->itemText(0).startsWith(QStringLiteral("Auto")) && unsupported.isEmpty()
+                  && (!modes.isEmpty() || m_outputStandardCombo->count() == VrecordOptions::standards().size() + 1),
+              QStringLiteral("device=%1 card modes=%2 offered=%3%4")
+                  .arg(device.isEmpty() ? QStringLiteral("(none)") : device, QString::number(modes.size()), offered.join(QLatin1Char(' ')),
+                       unsupported.isEmpty() ? QString() : QStringLiteral(" unsupported: ") + unsupported.join(QStringLiteral(", "))));
+    }
+    // file playout cross conversion chains
+    {
+        using namespace PlayoutConversion;
+        const auto src = [](int w, int h, int num, int den, const QString& field) {
+            Source s;
+            s.width = w; s.height = h; s.rateNum = num; s.rateDen = den; s.fieldOrder = field;
+            return s;
+        };
+        const VideoMode pal = VideoModes::forStandard(QStringLiteral("PAL"));
+        const VideoMode hp50 = VideoModes::forStandard(QStringLiteral("Hp50 - 1080p50"));
+        const VideoMode hi50 = VideoModes::forStandard(QStringLiteral("Hi50 - 1080i50"));
+        const VideoMode hi59 = VideoModes::forStandard(QStringLiteral("Hi59 - 1080i59.94"));
+        // 1080i50 -> PAL 4:3: field-rate deinterlace, letterbox, re-interlace
+        const QString hdToSd = buildFilter(src(1920, 1080, 25, 1, QStringLiteral("tff")), pal, 4.0 / 3.0, Scaling::Fit, RateMethod::Nearest);
+        // 23.976p -> 1080p50: rate only
+        const QString filmTo50 = buildFilter(src(1920, 1080, 24000, 1001, QString()), hp50, 16.0 / 9.0, Scaling::Fit, RateMethod::Nearest);
+        // 59.94p -> 1080i50 blended: field-rate frames woven into fields
+        const QString p59ToI50 = buildFilter(src(1920, 1080, 60000, 1001, QString()), hi50, 16.0 / 9.0, Scaling::Fit, RateMethod::Blend);
+        // PAL file -> PAL: untouched apart from the field flag
+        const QString palPass = buildFilter(src(720, 576, 25, 1, QStringLiteral("tff")), pal, 4.0 / 3.0, Scaling::Fit, RateMethod::Nearest);
+        // 4:3 square-pixel 1440x1080 -> 1080i59.94: pillarbox, 25 -> 59.94 fields
+        const QString pillar = buildFilter(src(1440, 1080, 25, 1, QString()), hi59, 16.0 / 9.0, Scaling::Fit, RateMethod::Nearest);
+        const QString crop = buildFilter(src(1440, 1080, 25, 1, QString()), hi59, 16.0 / 9.0, Scaling::Fill, RateMethod::Nearest);
+        check(QStringLiteral("Playout conversion: deinterlace, fit / fill, frame rate and re-interlace chains"),
+              hdToSd == QStringLiteral("bwdif=mode=send_field:parity=tff:deint=all,scale=720:432,pad=720:576:0:72:black,setsar=16/15,"
+                                       "interlace=scan=tff:lowpass=off,setfield=tff")
+                  && filmTo50 == QStringLiteral("fps=50/1")
+                  && p59ToI50 == QStringLiteral("framerate=fps=50/1,interlace=scan=tff:lowpass=linear,setfield=tff")
+                  && palPass == QStringLiteral("setfield=tff")
+                  && pillar == QStringLiteral("scale=1440:1080,pad=1920:1080:240:0:black,setsar=1,fps=60000/1001,"
+                                              "interlace=scan=tff:lowpass=linear,setfield=tff")
+                  && crop.startsWith(QStringLiteral("scale=1920:1440,crop=1920:1080:0:180,setsar=1,")),
+              QStringList{hdToSd, filmTo50, p59ToI50, palPass, pillar, crop}.join(QStringLiteral(" | ")));
+    }
     // PAL widescreen signalling reader (aspect auto-detection)
     {
         const Wss::Result wide = Wss::decode(Wss::synthesizeLine(QStringLiteral("1110"), 17.3));
@@ -3092,6 +3244,9 @@ void MainWindow::updateDerivedState() {
     // relay copies the input to the output, so it overrides the output standard
     const bool relayOn = m_previewRelayCheck->isChecked();
     m_outputStandardCombo->setEnabled(!relayOn);
+    m_outputScalingCombo->setEnabled(!relayOn);
+    m_outputRateCombo->setEnabled(!relayOn);
+    m_gpuDecodeCheck->setEnabled(!relayOn);
     m_outputStandardCombo->setToolTip(relayOn ? QStringLiteral("Relay is on: the output follows the input mode.")
                                               : QStringLiteral("Standard sent to the hardware output for file playout and the test signal.\n"
                                                                "Auto plays files in their native mode; independent of the capture Standard."));

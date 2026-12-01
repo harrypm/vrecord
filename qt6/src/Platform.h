@@ -61,6 +61,12 @@ int countProcesses(const QString& baseName);
 
 // a folder for logs, PID files and the like (created if needed)
 QString stateDir(const QString& packageRoot);
+// ffmpeg -hwaccel method for GPU decoding: d3d11va (Windows), videotoolbox
+// (macOS), auto elsewhere (VAAPI / VDPAU / CUDA, whichever the system has)
+QString gpuDecodeMethod();
+// the -hwaccel_output_format that keeps decoded frames on the GPU (so frames
+// can be dropped before the copy back), empty where it is not used
+QString gpuFrameFormat();
 // height in logical pixels of the smallest attached screen (0 if unknown)
 int smallestScreenHeight();
 

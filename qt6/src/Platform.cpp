@@ -455,4 +455,27 @@ int smallestScreenHeight() {
 #endif
 }
 
+QString gpuDecodeMethod() {
+#if defined(Q_OS_WIN)
+    // d3d11va: any DirectX 11 GPU (NVIDIA / AMD / Intel); measured ~3x less
+    // CPU than software HEVC decoding. (d3d12va fails on some HEVC files and
+    // is not used.)
+    return QStringLiteral("d3d11va");
+#elif defined(Q_OS_MACOS)
+    return QStringLiteral("videotoolbox");
+#else
+    return QStringLiteral("auto");
+#endif
+}
+
+QString gpuFrameFormat() {
+#if defined(Q_OS_WIN)
+    return QStringLiteral("d3d11");
+#elif defined(Q_OS_MACOS)
+    return QStringLiteral("videotoolbox_vld");
+#else
+    return QString();   // -hwaccel auto: the surface type is not known up front
+#endif
+}
+
 }  // namespace Platform

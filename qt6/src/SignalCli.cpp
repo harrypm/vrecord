@@ -627,6 +627,10 @@ int main(int argc, char** argv) {
             std::cout << "Device: " << device.ffmpegName.toStdString()
                       << (device.ffmpegName != device.modelName ? QStringLiteral(" (%1)").arg(device.modelName).toStdString() : std::string())
                       << "  (index " << device.persistentId << ")" << std::endl;
+            const QStringList modes = DeckLinkDiscovery::outputModeCodes(device.ffmpegName);
+            if (!modes.isEmpty()) {
+                std::cout << "  output modes: " << modes.join(QLatin1Char(' ')).toStdString() << std::endl;
+            }
         }
         return 0;
     }

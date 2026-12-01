@@ -1,4 +1,5 @@
 #include "BackendController.h"
+#include "PlayoutConversion.h"
 
 #include "DeckLinkDiscovery.h"
 #include "Wss.h"
@@ -986,44 +987,57 @@ bool BackendController::startFileOutput(const VrecordConfig& config, QString* er
         target = nativePlayoutMode(media, outputDevice, &nativeNote);
     }
     const QString fileRate = QString::number(media.rateDen > 0 ? double(media.rateNum) / media.rateDen : 0.0, 'f', media.rateDen == 1 ? 0 : 2);
-    if (target.isValid()) {
-        QStringList chain;
-        if (target.width != media.width || target.height != media.height) {
-            const bool sdTarget = target.formatCode == QStringLiteral("ntsc") || target.formatCode == QStringLiteral("pal");
-            if (sdTarget || target.height == media.height) {
-                chain << QStringLiteral("scale=%1:%2").arg(target.width).arg(target.height);
-            } else {
-                // downscale into the card's raster at the picture's own aspect
-                chain << QStringLiteral("scale=%1:%2:force_original_aspect_ratio=decrease,pad=%1:%2:(ow-iw)/2:(oh-ih)/2,setsar=1")
-                             .arg(target.width).arg(target.height);
-            }
-        }
-        if (!target.fieldOrder.isEmpty()) {
-            chain << QStringLiteral("setfield=%1").arg(target.fieldOrder);
-        }
-        filter = chain.join(QLatin1Char(','));
-        description = QStringLiteral("native %1x%2 @ %3 -> %4").arg(media.width).arg(media.height).arg(fileRate, describeMode(target.formatCode));
-        if (!nativeNote.isEmpty()) {
-            description += QStringLiteral(" (%1)").arg(nativeNote);
-        }
-    } else {
+    const QString fileScan = media.fieldOrder.isEmpty() ? QStringLiteral("p") : QStringLiteral("i");
+    QString standardName;
+    if (!target.isValid()) {
         const bool pal = media.rateDen > 0 && (media.rateNum == 25 * media.rateDen || media.rateNum == 50 * media.rateDen);
-        const QString standard = !autoOutput    ? outputStandard
-                                 : analogSdOnly ? (pal ? QStringLiteral("PAL") : QStringLiteral("NTSC"))
-                                                : config.value(QStringLiteral("STANDARD_CHOICE")).trimmed();
-        target = VideoModes::forStandard(standard);
+        standardName = !autoOutput    ? outputStandard
+                       : analogSdOnly ? (pal ? QStringLiteral("PAL") : QStringLiteral("NTSC"))
+                                      : config.value(QStringLiteral("STANDARD_CHOICE")).trimmed();
+        target = VideoModes::forStandard(standardName);
         if (!target.isValid()) {
             if (errorMessage) {
                 *errorMessage = QStringLiteral("Select a standard on the Decklink tab first (the file is converted to it).");
             }
             return false;
         }
-        filter = QStringLiteral("scale=%1:%2,fps=%3").arg(target.width).arg(target.height).arg(target.rate());
-        if (!target.fieldOrder.isEmpty()) {
-            filter += QStringLiteral(",setfield=%1").arg(target.fieldOrder);
+        // a standard the card cannot output (4K DCI on an Intensity Pro 4K,
+        // UHD above 30p): the nearest mode it has, and say so
+        const QString wantedCode = target.formatCode;
+        QString cardNote;
+        target = cardModeFor(target, outputDevice, &cardNote);
+        if (target.formatCode != wantedCode) {
+            nativeNote = QStringLiteral("%1 is not supported by this card, playing %2").arg(wantedCode, target.formatCode);
         }
-        description = QStringLiteral("%1x%2 @ %3 converted to %4").arg(media.width).arg(media.height)
-                          .arg(QStringLiteral("%1/%2").arg(media.rateNum).arg(media.rateDen), standard);
+    }
+    // cross conversion: size, aspect, scan and frame rate (PlayoutConversion.h)
+    PlayoutConversion::Source source;
+    source.width = media.width;
+    source.height = media.height;
+    source.rateNum = media.rateNum;
+    source.rateDen = media.rateDen;
+    source.sarNum = media.sarNum;
+    source.sarDen = media.sarDen;
+    source.fieldOrder = media.fieldOrder;
+    const double targetAspect = VideoModes::displayAspect(target, config.value(QStringLiteral("ASPECT_RATIO_CHOICE")));
+    QStringList steps;
+    filter = PlayoutConversion::buildFilter(source, target, targetAspect,
+                                            PlayoutConversion::scalingFromChoice(config.value(QStringLiteral("OUTPUT_SCALING_CHOICE"))),
+                                            PlayoutConversion::rateFromChoice(config.value(QStringLiteral("OUTPUT_RATE_CONVERSION_CHOICE"))),
+                                            &steps);
+    if (standardName.isEmpty()) {
+        description = QStringLiteral("native %1x%2%3 @ %4 -> %5").arg(media.width).arg(media.height).arg(fileScan, fileRate, describeMode(target.formatCode));
+        if (!nativeNote.isEmpty()) {
+            description += QStringLiteral(" (%1)").arg(nativeNote);
+        }
+    } else {
+        description = QStringLiteral("%1x%2%3 @ %4 converted to %5").arg(media.width).arg(media.height).arg(fileScan, fileRate, standardName);
+        if (!nativeNote.isEmpty()) {
+            description += QStringLiteral(" (%1)").arg(nativeNote);
+        }
+    }
+    if (!steps.isEmpty()) {
+        description += QStringLiteral(": ") + steps.join(QStringLiteral(", "));
     }
 
     // the file playout owns the card output: a relaying preview steps aside,
@@ -1056,6 +1070,10 @@ bool BackendController::startFileOutput(const VrecordConfig& config, QString* er
     m_playbackMedia = media;
     m_playbackMode = target;
     m_playbackFilter = filter;
+    m_playbackGpuDecode = config.value(QStringLiteral("OUTPUT_GPU_DECODE_CHOICE"), QStringLiteral("true")) != QStringLiteral("false");
+    if (m_playbackGpuDecode) {
+        description += QStringLiteral(", GPU decode (%1)").arg(Platform::gpuDecodeMethod());
+    }
     m_playbackDescription = description;
     m_playbackFile = playFile;
     m_playbackDevice = outputDevice;
@@ -1071,6 +1089,19 @@ bool BackendController::startFileOutput(const VrecordConfig& config, QString* er
         resumeFrame = 0;
     }
     return launchFileOutputProcess(resumeFrame, false, errorMessage);
+}
+
+bool BackendController::restartFileOutput(const VrecordConfig& config, QString* errorMessage) {
+    if (!isFileOutputActive()) {
+        return true;
+    }
+    const bool holding = m_playbackHolding;
+    const qint64 frame = s_testMode ? m_playbackCueFrame : currentPlaybackFrame();
+    m_playbackCueFrame = frame;
+    if (!startFileOutput(config, errorMessage)) {
+        return false;
+    }
+    return holding ? launchFileOutputProcess(frame, true, errorMessage) : true;
 }
 
 bool BackendController::stopFileOutput(const VrecordConfig& config, QString* errorMessage) {
@@ -1104,7 +1135,7 @@ bool BackendController::probeMediaFile(const QString& file, MediaInfo* info, QSt
     probe.start(ffprobePath(),
                 {QStringLiteral("-v"), QStringLiteral("error"),
                  QStringLiteral("-show_entries"),
-                 QStringLiteral("format=duration:stream=codec_type,width,height,r_frame_rate,sample_aspect_ratio,field_order"),
+                 QStringLiteral("format=duration:stream=codec_type,width,height,r_frame_rate,sample_aspect_ratio,field_order,pix_fmt"),
                  QStringLiteral("-of"), QStringLiteral("json"), file});
     if (!probe.waitForFinished(15000)) {
         probe.kill();
@@ -1126,6 +1157,24 @@ bool BackendController::probeMediaFile(const QString& file, MediaInfo* info, QSt
             info->width = stream.value(QStringLiteral("width")).toInt();
             info->height = stream.value(QStringLiteral("height")).toInt();
             parseRational(stream.value(QStringLiteral("r_frame_rate")).toString(), &info->rateNum, &info->rateDen);
+            // yuv420p10le, p010le, yuv422p10le, gbrp12le, v210 ...
+            static const QRegularExpression deep(QStringLiteral("(p010|p210|p016|v210|v410|y210|1[0246](le|be)?$)"));
+            info->highBitDepth = deep.match(stream.value(QStringLiteral("pix_fmt")).toString()).hasMatch();
+            // Matroska's millisecond timebase gives 19001/317 for 59.94: snap
+            // a rate within 0.05% of a broadcast rate to the exact fraction
+            if (info->rateNum > 0 && info->rateDen > 0) {
+                static const int kRates[][2] = {{24000, 1001}, {24, 1}, {25, 1}, {30000, 1001}, {30, 1},
+                                                {48, 1}, {50, 1}, {60000, 1001}, {60, 1}};
+                const double fps = double(info->rateNum) / info->rateDen;
+                for (const auto& rate : kRates) {
+                    const double standard = double(rate[0]) / rate[1];
+                    if (std::abs(fps - standard) / standard < 0.0005) {
+                        info->rateNum = rate[0];
+                        info->rateDen = rate[1];
+                        break;
+                    }
+                }
+            }
             int sarNum = 1;
             int sarDen = 1;
             if (parseRational(stream.value(QStringLiteral("sample_aspect_ratio")).toString(), &sarNum, &sarDen) > 0) {
@@ -1265,6 +1314,7 @@ bool BackendController::launchFileOutputProcess(qint64 frame, bool hold, QString
     if (seekSeconds > 0.0) {
         arguments << QStringLiteral("-ss") << QString::number(seekSeconds, 'f', 6);
     }
+    const int inputArgument = arguments.size();   // GPU decode options go here
     arguments << QStringLiteral("-i") << m_playbackFile;
     if (hold) {
         arguments << QStringLiteral("-f") << QStringLiteral("lavfi")
@@ -1284,16 +1334,29 @@ bool BackendController::launchFileOutputProcess(qint64 frame, bool hold, QString
     if (!m_playbackFilter.isEmpty()) {
         cardChain += (cardChain.isEmpty() ? QString() : QStringLiteral(",")) + m_playbackFilter;
     }
-    cardChain += (cardChain.isEmpty() ? QString() : QStringLiteral(",")) + QStringLiteral("format=yuv422p10le");
-    const QString graph = QStringLiteral("[0:v:0]%1,split=2[card][pane];[pane]scale=%2:%3:flags=fast_bilinear,format=bgra[view]")
-                              .arg(cardChain).arg(m_previewWidth).arg(m_previewHeight);
-    arguments << QStringLiteral("-filter_complex") << graph
+    // the card's pixel format: 8-bit files go out as 8-bit 4:2:2 (uyvy422,
+    // no loss) - well under half the CPU of building 10-bit v210 frames at
+    // 4K; deeper files keep 10-bit v210. fast_bilinear only affects the
+    // 4:2:0 -> 4:2:2 chroma upsampling here.
+    const bool cardEightBit = !m_playbackMedia.highBitDepth;
+    const QString cardFormat = cardEightBit ? QStringLiteral("scale=flags=fast_bilinear,format=uyvy422")
+                                            : QStringLiteral("format=yuv422p10le");
+    // the pane is split off before the card format: scaled from the
+    // conformed frame, not from the 4:2:2 card frame
+    const auto graphFor = [&](const QString& chain) {
+        return QStringLiteral("[0:v:0]%1split=2[conformed][pane];[conformed]%2[card];[pane]scale=%3:%4:flags=fast_bilinear,format=bgra[view]")
+            .arg(chain.isEmpty() ? QString() : chain + QLatin1Char(','), cardFormat)
+            .arg(m_previewWidth)
+            .arg(m_previewHeight);
+    };
+    const int graphArgument = arguments.size() + 1;
+    arguments << QStringLiteral("-filter_complex") << graphFor(cardChain)
               << QStringLiteral("-map") << QStringLiteral("[card]")
               << QStringLiteral("-map") << (hold ? QStringLiteral("1:a:0") : QStringLiteral("0:a:0?"));
     if (hold) {
         arguments << QStringLiteral("-r") << QStringLiteral("%1/%2").arg(num).arg(den);
     }
-    arguments << QStringLiteral("-c:v") << QStringLiteral("v210")
+    arguments << QStringLiteral("-c:v") << (cardEightBit ? QStringLiteral("wrapped_avframe") : QStringLiteral("v210"))
               << QStringLiteral("-c:a") << QStringLiteral("pcm_s16le")
               << QStringLiteral("-ar") << QStringLiteral("48000")
               << QStringLiteral("-ac") << QStringLiteral("2")
@@ -1313,8 +1376,38 @@ bool BackendController::launchFileOutputProcess(qint64 frame, bool hold, QString
     FrameFeed::Attempt attempt;
     attempt.label = QStringLiteral("%1 %2 frame %3").arg(hold ? QStringLiteral("hold") : QStringLiteral("playout"), m_playbackMode.formatCode).arg(frame);
     attempt.arguments = arguments;
+    QList<FrameFeed::Attempt> attempts;
+    if (m_playbackGpuDecode) {
+        // GPU decode first (frames come back to system memory for the filter
+        // chain); a file / system the GPU decoder cannot handle ends before
+        // its first frame and the software attempt below takes over
+        FrameFeed::Attempt gpu = attempt;
+        gpu.label += QStringLiteral(" gpu");
+        QStringList decode{QStringLiteral("-hwaccel"), Platform::gpuDecodeMethod()};
+        // frames stay on the GPU while a plain frame drop (50p -> 25p) runs,
+        // so only the kept frames are copied back: half the copy and half the
+        // conversion work for a 2:1 drop. (Not for a held frame: one frame.)
+        const QString surface = Platform::gpuFrameFormat();
+        if (!hold && !surface.isEmpty()) {
+            QString drop;
+            QString rest = m_playbackFilter;
+            if (rest.startsWith(QStringLiteral("fps="))) {
+                drop = rest.section(QLatin1Char(','), 0, 0) + QLatin1Char(',');
+                rest = rest.section(QLatin1Char(','), 1);
+            }
+            const QString download = QStringLiteral("hwdownload,format=%1")
+                                         .arg(m_playbackMedia.highBitDepth ? QStringLiteral("p010") : QStringLiteral("nv12"));
+            decode << QStringLiteral("-hwaccel_output_format") << surface;
+            gpu.arguments[graphArgument] = graphFor(drop + download + (rest.isEmpty() ? QString() : QLatin1Char(',') + rest));
+        }
+        for (int i = int(decode.size()) - 1; i >= 0; --i) {
+            gpu.arguments.insert(inputArgument, decode.at(i));
+        }
+        attempts << gpu;
+    }
+    attempts << attempt;
     // a held frame is the same on the wire and in the pane: no preroll delay
-    m_playoutFeed = startFeed(QStringLiteral("output"), {attempt}, m_previewWidth, m_previewHeight, hold ? 0 : m_playbackDelayFrames);
+    m_playoutFeed = startFeed(QStringLiteral("output"), attempts, m_previewWidth, m_previewHeight, hold ? 0 : m_playbackDelayFrames);
 
     // the card refuses a mode within the first second; report it instead of
     // leaving a dead transport
@@ -1591,6 +1684,14 @@ VideoMode BackendController::cardModeForTestSignal(const VrecordConfig& config, 
             wanted.rateDen = wanted.formatCode == QStringLiteral("pal") ? 1 : 1001;
         }
     }
+    return cardModeFor(wanted, device, note);
+}
+
+// The mode the card plays out for a wanted mode: the wanted one if the card
+// lists it, else the same raster at the highest rate of the same family the
+// card has (2160p50 -> 2160p25 on an Intensity Pro 4K), else the file-playout
+// fallback: the card's tallest raster at the same rate (4K DCI 25 -> UHD 25).
+VideoMode BackendController::cardModeFor(const VideoMode& wanted, const QString& device, QString* note) const {
     const QStringList supported = DeckLinkDiscovery::outputModeCodes(device);
     const auto same = [](const VideoMode& a, const VideoMode& b) {
         return a.width == b.width && a.height == b.height && qint64(a.rateNum) * b.rateDen == qint64(b.rateNum) * a.rateDen

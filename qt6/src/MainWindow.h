@@ -76,6 +76,8 @@ private:
     // HD and larger are 16:9 pictures: the aspect follows unless enforced
     void autoAspectForStandard();
     void syncConfigFromUi();
+    // output Standard list: only the modes the selected output device can play
+    void updateOutputStandards();
     void populateDeckLinkCombo(const QVector<DeckLinkDeviceInfo>& devices, const QString& selectedValue);
     void rebuildConnectorCombos();
     QComboBox* makeCombo(const QStringList& items);
@@ -234,6 +236,10 @@ private:
     class LevelMeter* m_previewMeter = nullptr;
     bool m_outputMirrorsInput = false;
     QComboBox* m_outputStandardCombo = nullptr;
+    QComboBox* m_outputScalingCombo = nullptr;
+    QComboBox* m_outputRateCombo = nullptr;
+    QCheckBox* m_gpuDecodeCheck = nullptr;
+    QMap<QString, QStringList> m_outputModeCache;   // device -> its output mode codes
     QTimer* m_autosaveTimer = nullptr;
     VideoView* m_inputView = nullptr;
     VideoView* m_outputView = nullptr;

@@ -50,6 +50,8 @@ public:
     // hardware output
     bool startFileOutput(const VrecordConfig& config, QString* errorMessage = nullptr);
     bool stopFileOutput(const VrecordConfig& config, QString* errorMessage = nullptr);
+    // a running playout picks up new conversion settings at the frame it is on
+    bool restartFileOutput(const VrecordConfig& config, QString* errorMessage = nullptr);
     bool stopAllOutputs(const VrecordConfig& config, QString* errorMessage = nullptr);
     bool setTestSignalOutput(const VrecordConfig& config, bool enabled, QString* errorMessage = nullptr);
     bool isTestSignalActive() const;
@@ -112,6 +114,7 @@ private:
         int sarNum = 1;
         int sarDen = 1;
         QString fieldOrder;
+        bool highBitDepth = false;   // over 8 bits a sample (10-bit HEVC / ProRes / v210 ...)
         bool hasAudio = false;
     };
 
@@ -151,6 +154,7 @@ private:
     void releaseOutputClaim();
     VideoMode outputModeForTestSignal(const VrecordConfig& config) const;
     VideoMode cardModeForTestSignal(const VrecordConfig& config, const QString& pattern, const QString& device, QString* note) const;
+    VideoMode cardModeFor(const VideoMode& wanted, const QString& device, QString* note) const;
 
     QString m_packageRoot;
     bool m_managedOutputs = false;
@@ -209,6 +213,7 @@ private:
     MediaInfo m_playbackMedia;
     VideoMode m_playbackMode;         // what goes to the card
     QString m_playbackFilter;         // conform chain (may be empty)
+    bool m_playbackGpuDecode = true;  // -hwaccel first, software decode as the fallback attempt
     int m_previewWidth = 0;
     int m_previewHeight = 0;
     int m_playbackDelayFrames = 0;
