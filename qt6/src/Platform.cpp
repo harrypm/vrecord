@@ -145,12 +145,20 @@ QString resourcesDir(const QString& packageRoot) {
 QString findTool(const QString& packageRoot, const QStringList& baseNames) {
     const QStringList dirs = toolDirs(packageRoot);
     for (const QString& base : baseNames) {
-        const QString name = exe(base);
-        for (const QString& dir : dirs) {
-            const QString candidate = QDir(dir).filePath(name);
-            const QFileInfo info(candidate);
-            if (info.exists() && info.isFile()) {
-                return candidate;
+        // the platform's executable name first (tool.exe on Windows), then
+        // the bare name: bundled scripts have no extension (bin/dvpackager
+        // is a bash script - found as "Not packaged" when only .exe was tried)
+        QStringList names{exe(base)};
+        if (names.first() != base) {
+            names << base;
+        }
+        for (const QString& name : names) {
+            for (const QString& dir : dirs) {
+                const QString candidate = QDir(dir).filePath(name);
+                const QFileInfo info(candidate);
+                if (info.exists() && info.isFile()) {
+                    return candidate;
+                }
             }
         }
     }
