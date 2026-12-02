@@ -294,7 +294,9 @@ FrameFeed* BackendController::startFeed(const QString& kind, const QList<FrameFe
     });
     connect(feed, &FrameFeed::streaming, feed, [this, isInput](const QString& label) {
         QString message = QStringLiteral("streaming (%1)").arg(label);
-        if (isInput) {
+        if (isInput && m_previewUvc) {
+            emit inputStatus(message);
+        } else if (isInput) {
             // the capture has the input enabled now, so the driver's
             // detection status is live: report what the card actually locked
             const QString detected = DeckLinkDiscovery::detectInputFormatCode(m_previewDevice, nullptr, true);
@@ -354,6 +356,13 @@ bool BackendController::startRecord(const VrecordConfig& config, QString* errorM
         && config.value(QStringLiteral("DECKLINK_INPUT_CHOICE")).trimmed().isEmpty()) {
         if (errorMessage) {
             *errorMessage = QStringLiteral("Select a DeckLink device first.");
+        }
+        return false;
+    }
+    if (config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("3")
+        && config.value(QStringLiteral("UVC_VIDEO_DEVICE")).trimmed().isEmpty()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Select a UVC video device on the UVC tab first.");
         }
         return false;
     }
@@ -453,7 +462,8 @@ bool BackendController::startShellSession(const QString& mode, const QStringList
     // ffplay window
     const bool qtMonitor = mode != QStringLiteral("audio check")
                            && config.value(QStringLiteral("FFPLAY_MONITOR_CHOICE"), QStringLiteral("true")) == QStringLiteral("false")
-                           && config.value(QStringLiteral("DEVICE_INPUT_CHOICE"), QStringLiteral("0")) == QStringLiteral("0");
+                           && (config.value(QStringLiteral("DEVICE_INPUT_CHOICE"), QStringLiteral("0")) == QStringLiteral("0")
+                               || config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("3"));
     if (qtMonitor) {
         startSessionMonitor(config, &env);
     }
@@ -629,6 +639,10 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
         }
         return false;
     }
+    if (config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("3")) {
+        return startUvcPreview(config, errorMessage);
+    }
+    m_previewUvc = false;
     const QString device = config.value(QStringLiteral("DECKLINK_INPUT_CHOICE")).trimmed();
     if (device.isEmpty()) {
         if (errorMessage) {
@@ -796,7 +810,7 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
         m_inputModeTimer = new QTimer(this);
         m_inputModeTimer->setInterval(2000);
         connect(m_inputModeTimer, &QTimer::timeout, this, [this] {
-            if (!isVideoPreviewActive() || !m_previewFeed->isStreaming()) {
+            if (!isVideoPreviewActive() || !m_previewFeed->isStreaming() || m_previewUvc) {
                 return;
             }
             followInputMode(DeckLinkDiscovery::detectInputFormatCode(m_previewDevice, nullptr, true));
@@ -807,8 +821,175 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
     return true;
 }
 
+// ---------------------------------------------------------------- UVC devices
+
+Uvc::Settings BackendController::uvcSettings(const VrecordConfig& config) {
+    Uvc::Settings settings;
+    settings.videoDevice = config.value(QStringLiteral("UVC_VIDEO_DEVICE")).trimmed();
+    settings.audioDevice = config.value(QStringLiteral("UVC_AUDIO_DEVICE")).trimmed();
+    settings.format = config.value(QStringLiteral("UVC_FORMAT_CHOICE"), Uvc::kAuto);
+    settings.size = config.value(QStringLiteral("UVC_SIZE_CHOICE"), Uvc::kAuto);
+    settings.rate = config.value(QStringLiteral("UVC_FPS_CHOICE"), Uvc::kAuto);
+    return settings;
+}
+
+namespace {
+// ffmpeg's listing output (it prints the lists on stderr and exits non-zero)
+QString runListing(const QString& ffmpeg, const QStringList& arguments) {
+    QProcess process;
+    hideConsole(&process);
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    process.start(ffmpeg, arguments);
+    if (!process.waitForFinished(10000)) {
+        process.kill();
+        process.waitForFinished(1000);
+    }
+    return QString::fromUtf8(process.readAll());
+}
+}  // namespace
+
+bool BackendController::listUvcDevices(QList<Uvc::Device>* video, QList<Uvc::Device>* audio, QString* errorMessage) const {
+    if (!QFileInfo::exists(ffmpegPath())) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Could not find ffmpeg at %1").arg(QDir::toNativeSeparators(ffmpegPath()));
+        }
+        return false;
+    }
+    switch (Uvc::currentApi()) {
+    case Uvc::Api::DShow:
+        Uvc::parseDshowDevices(runListing(ffmpegPath(), {QStringLiteral("-hide_banner"), QStringLiteral("-list_devices"), QStringLiteral("true"),
+                                                         QStringLiteral("-f"), QStringLiteral("dshow"), QStringLiteral("-i"), QStringLiteral("dummy")}),
+                               video, audio);
+        break;
+    case Uvc::Api::AvFoundation:
+        Uvc::parseAvfDevices(runListing(ffmpegPath(), {QStringLiteral("-hide_banner"), QStringLiteral("-f"), QStringLiteral("avfoundation"),
+                                                       QStringLiteral("-list_devices"), QStringLiteral("true"), QStringLiteral("-i"), QString()}),
+                             video, audio);
+        break;
+    case Uvc::Api::V4l2:
+        if (video) {
+            *video = Uvc::parseSources(runListing(ffmpegPath(), {QStringLiteral("-hide_banner"), QStringLiteral("-sources"), QStringLiteral("v4l2")}));
+            if (video->isEmpty()) {
+                // an ffmpeg without device enumeration: the nodes themselves
+                const QStringList nodes = QDir(QStringLiteral("/dev")).entryList({QStringLiteral("video*")}, QDir::System | QDir::Files, QDir::Name);
+                for (const QString& node : nodes) {
+                    video->append({QStringLiteral("/dev/%1").arg(node), QStringLiteral("/dev/%1").arg(node)});
+                }
+            }
+        }
+        if (audio) {
+            *audio = Uvc::captureAlsaDevices(
+                Uvc::parseSources(runListing(ffmpegPath(), {QStringLiteral("-hide_banner"), QStringLiteral("-sources"), QStringLiteral("alsa")})));
+            if (audio->isEmpty()) {
+                audio->append({QStringLiteral("default (ALSA default device)"), QStringLiteral("default")});
+            }
+        }
+        break;
+    }
+    return true;
+}
+
+QString BackendController::ffmpegDeviceList() const {
+    return QFileInfo::exists(ffmpegPath()) ? runListing(ffmpegPath(), {QStringLiteral("-hide_banner"), QStringLiteral("-devices")}) : QString();
+}
+
+QList<Uvc::Mode> BackendController::listUvcModes(const QString& videoDevice) const {
+    if (videoDevice.isEmpty() || !QFileInfo::exists(ffmpegPath())) {
+        return {};
+    }
+    const Uvc::Api api = Uvc::currentApi();
+    QList<Uvc::Mode> modes = Uvc::parseModes(api, runListing(ffmpegPath(), Uvc::modeListArguments(api, videoDevice)));
+    if (api == Uvc::Api::AvFoundation && !modes.isEmpty()) {
+        // the pixel formats come from a second listing; they are offered as
+        // format-only entries (any listed size / rate)
+        for (const QString& format : Uvc::parsePixelFormatsFor(api, runListing(ffmpegPath(), Uvc::avfFormatListArguments(videoDevice, modes.first())))) {
+            Uvc::Mode entry;
+            entry.format = format;
+            modes << entry;
+        }
+    }
+    return modes;
+}
+
+// the live preview of a UVC device: its picture in the input pane (at the
+// chosen raster's display aspect) and its audio on the level meters
+bool BackendController::startUvcPreview(const VrecordConfig& config, QString* errorMessage) {
+    const Uvc::Settings settings = uvcSettings(config);
+    if (settings.videoDevice.isEmpty()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Select a UVC video device on the UVC tab first.");
+        }
+        return false;
+    }
+    if (!QFileInfo::exists(ffmpegPath())) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Could not find ffmpeg backend at %1").arg(QDir::toNativeSeparators(ffmpegPath()));
+        }
+        return false;
+    }
+    stopFeed(m_previewFeed);
+    if (m_inputModeTimer) {
+        m_inputModeTimer->stop();
+    }
+
+    // pane: the raster's display aspect (an SD raster takes the Display
+    // Aspect Ratio choice); Auto size: 16:9 with the picture fitted in it
+    static const QRegularExpression sizePattern(QStringLiteral("^(\\d+)x(\\d+)$"));
+    const auto sizeMatch = sizePattern.match(settings.size);
+    const int sourceWidth = sizeMatch.hasMatch() ? sizeMatch.captured(1).toInt() : 0;
+    const int sourceHeight = sizeMatch.hasMatch() ? sizeMatch.captured(2).toInt() : 0;
+    double aspect = 16.0 / 9.0;
+    if (sourceWidth > 0 && sourceHeight > 0) {
+        aspect = double(sourceWidth) / sourceHeight;
+        if (PlayoutConversion::isSdRaster(sourceWidth, sourceHeight)) {
+            aspect = config.value(QStringLiteral("ASPECT_RATIO_CHOICE")).startsWith(QStringLiteral("16/9")) ? 16.0 / 9.0 : 4.0 / 3.0;
+        }
+    }
+    int width = 0;
+    int height = 0;
+    VideoModes::previewSize(sourceHeight > 0 ? sourceHeight : 1080, aspect, &width, &height);
+
+    int audioInput = -1;
+    QStringList arguments{QStringLiteral("-nostdin"), QStringLiteral("-hide_banner"),
+                          QStringLiteral("-loglevel"), QStringLiteral("error"),
+                          QStringLiteral("-fflags"), QStringLiteral("nobuffer")};
+    arguments << Uvc::inputArguments(Uvc::currentApi(), settings, &audioInput);
+    // known raster: scaled to the pane (an SD raster stretched to its display
+    // aspect); Auto: fitted in, the rest padded black
+    const QString picture = sourceWidth > 0
+        ? QStringLiteral("scale=%1:%2:flags=fast_bilinear").arg(width).arg(height)
+        : QStringLiteral("scale=%1:%2:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=%1:%2:(ow-iw)/2:(oh-ih)/2").arg(width).arg(height);
+    arguments << QStringLiteral("-map") << QStringLiteral("0:v:0")
+              << QStringLiteral("-vf") << picture + QStringLiteral(",setsar=1,format=bgra")
+              << QStringLiteral("-an")
+              << QStringLiteral("-f") << QStringLiteral("rawvideo")
+              << QStringLiteral("-flush_packets") << QStringLiteral("1")
+              << QStringLiteral("pipe:1");
+    if (audioInput >= 0) {
+        arguments << QStringLiteral("-map") << QStringLiteral("%1:a:0").arg(audioInput)
+                  << QStringLiteral("-af") << audioMeterFilter()
+                  << QStringLiteral("-f") << QStringLiteral("null") << QStringLiteral("-");
+    }
+    FrameFeed::Attempt attempt;
+    const QString name = config.value(QStringLiteral("UVC_VIDEO_DEVICE_NAME"), settings.videoDevice);
+    attempt.label = QStringLiteral("UVC %1 (%2)").arg(name, Uvc::apiName(Uvc::currentApi()));
+    attempt.arguments = arguments;
+
+    m_previewUvc = true;
+    m_previewRelaying = false;
+    m_previewEnforced = true;
+    m_previewWssRows = 0;
+    m_previewPictureHeight = height;
+    m_previewFrameCode.clear();
+    m_previewConfig = config;
+    m_previewFeed = startFeed(QStringLiteral("input"), {attempt}, width, height, 0);
+    m_previewDevice = settings.videoDevice;
+    emit inputStatus(QStringLiteral("starting (%1) at %2x%3").arg(attempt.label).arg(width).arg(height));
+    return true;
+}
+
 void BackendController::followInputMode(const QString& detected) {
-    if (detected.isEmpty() || !VideoModes::forCode(detected).isValid()) {
+    if (m_previewUvc || detected.isEmpty() || !VideoModes::forCode(detected).isValid()) {
         return;
     }
     if (detected != m_lastReportedInputMode) {

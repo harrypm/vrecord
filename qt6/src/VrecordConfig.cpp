@@ -227,6 +227,17 @@ QStringList VrecordConfig::validate() const {
         && value(QStringLiteral("DECKLINK_INPUT_CHOICE")).isEmpty()) {
         issues << QStringLiteral("ERROR: Select a DeckLink device.");
     }
+    if (value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("3")) {
+        if (value(QStringLiteral("UVC_VIDEO_DEVICE")).isEmpty()) {
+            issues << QStringLiteral("ERROR: Select a UVC video device on the UVC tab.");
+        }
+        if (value(QStringLiteral("UVC_AUDIO_DEVICE")).isEmpty()) {
+            issues << QStringLiteral("WARNING: No UVC audio device: recordings get a silent stereo track.");
+        }
+        if (value(QStringLiteral("AUDIO_MAPPING_CHOICE")).contains(QStringLiteral("3 & 4"))) {
+            issues << QStringLiteral("ERROR: The audio channel mapping needs channels 3 and 4; a UVC audio device is stereo.");
+        }
+    }
     if (value(QStringLiteral("ID")).isEmpty()) {
         issues << QStringLiteral("WARNING: Enter a Name of Recording to enable Record.");
     }
@@ -245,6 +256,22 @@ QString VrecordConfig::summary() const {
         lines << QStringLiteral("Video Codec: %1").arg(value(QStringLiteral("VIDEO_CODEC_CHOICE")));
         lines << QStringLiteral("Audio Codec: %1").arg(value(QStringLiteral("AUDIO_CODEC_CHOICE")));
         lines << QStringLiteral("Standard: %1").arg(value(QStringLiteral("STANDARD_CHOICE")));
+    } else if (deviceInput == QStringLiteral("3")) {
+        lines << QStringLiteral("Device Input: UVC");
+        lines << QStringLiteral("Video Device: %1").arg(value(QStringLiteral("UVC_VIDEO_DEVICE_NAME"), value(QStringLiteral("UVC_VIDEO_DEVICE"))));
+        lines << QStringLiteral("Audio Device: %1").arg(value(QStringLiteral("UVC_AUDIO_DEVICE")).isEmpty()
+                                                             ? QStringLiteral("none (silent track)")
+                                                             : value(QStringLiteral("UVC_AUDIO_DEVICE_NAME"), value(QStringLiteral("UVC_AUDIO_DEVICE"))));
+        lines << QStringLiteral("Mode: %1 %2 @ %3, %4").arg(value(QStringLiteral("UVC_FORMAT_CHOICE"), QStringLiteral("Auto")),
+                                                            value(QStringLiteral("UVC_SIZE_CHOICE"), QStringLiteral("Auto")),
+                                                            value(QStringLiteral("UVC_FPS_CHOICE"), QStringLiteral("Auto")),
+                                                            value(QStringLiteral("UVC_SCAN_CHOICE"), QStringLiteral("Progressive")));
+        lines << QStringLiteral("Recording: %1").arg(value(QStringLiteral("UVC_RECORD_CHOICE"), QStringLiteral("Encode")));
+        lines << QStringLiteral("Container: %1").arg(value(QStringLiteral("CONTAINER_CHOICE")));
+        lines << QStringLiteral("Video Codec: %1").arg(value(QStringLiteral("UVC_RECORD_CHOICE")) == QStringLiteral("Stream copy")
+                                                           ? QStringLiteral("device stream (copied)")
+                                                           : value(QStringLiteral("VIDEO_CODEC_CHOICE")));
+        lines << QStringLiteral("Audio Codec: %1").arg(value(QStringLiteral("AUDIO_CODEC_CHOICE")));
     } else if (deviceInput == QStringLiteral("1")) {
         lines << QStringLiteral("Device Input: DV");
         lines << QStringLiteral("Device: %1").arg(value(QStringLiteral("DVRESCUE_INPUT_CHOICE")));

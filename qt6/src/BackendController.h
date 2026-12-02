@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FrameFeed.h"
+#include "UvcCapture.h"
 #include "VideoModes.h"
 #include "VrecordConfig.h"
 
@@ -77,6 +78,12 @@ public:
 
     // live input preview: native frame rate straight from the capture
     bool startVideoPreview(const VrecordConfig& config, QString* errorMessage = nullptr);
+    // UVC / OS capture devices (DEVICE_INPUT_CHOICE 3): the system's video and
+    // audio capture devices, and the modes a video device lists
+    bool listUvcDevices(QList<Uvc::Device>* video, QList<Uvc::Device>* audio, QString* errorMessage = nullptr) const;
+    QList<Uvc::Mode> listUvcModes(const QString& videoDevice) const;
+    QString ffmpegDeviceList() const;   // ffmpeg -devices
+    static Uvc::Settings uvcSettings(const VrecordConfig& config);
     bool stopVideoPreview();
     bool isVideoPreviewActive() const;
     // the running preview also drives the card output (relay)
@@ -123,6 +130,7 @@ private:
     void releaseDeckLink();
     QString ffmpegPath() const;
     QString ffprobePath() const;
+    bool startUvcPreview(const VrecordConfig& config, QString* errorMessage);
     bool startDetachedProgramWithLog(const QString& program, const QStringList& arguments, const QString& logPath, qint64* pid, QString* errorMessage) const;
     QString testSignalPidPath() const;
     QString testSignalLogPath() const;
@@ -171,6 +179,7 @@ private:
     QString m_previewFrameCode;       // the mode the pane raster was sized for
     QString m_lastReportedInputMode;
     bool m_previewEnforced = false;   // STANDARD_ENFORCE_CHOICE: no autodetect / relaunch
+    bool m_previewUvc = false;        // the preview reads a UVC device, not the card
     // WSS rows: the preview pipe carries the input's first 2 lines at full
     // width under the picture (PAL only); stripped before display
     int m_previewWssRows = 0;

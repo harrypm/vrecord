@@ -798,6 +798,169 @@ _gtk_vbox_list() {
     </${GUI_BOX}>"
 }
 
+# generic UVC / OS capture device (DEVICE_INPUT_CHOICE=3): DirectShow on
+# Windows, V4L2 (+ ALSA audio) on Linux, AVFoundation on macOS. The audio is
+# input 0 with the video (DirectShow / AVFoundation) or input 1 (ALSA); with
+# no audio device a silent stereo track on input 1 keeps the audio mapping and
+# the file layout the same as for a card. Mirrors Uvc::inputArguments (Qt6).
+_uvc_grab_input(){
+    local UVC_FMT="${UVC_FORMAT_CHOICE:-Auto}" UVC_SIZE="${UVC_SIZE_CHOICE:-Auto}" UVC_RATE="${UVC_FPS_CHOICE:-Auto}"
+    case "${UVC_RATE}" in
+        59.94)  UVC_RATE="60000/1001" ;;
+        29.97)  UVC_RATE="30000/1001" ;;
+        23.976) UVC_RATE="24000/1001" ;;
+    esac
+    local UVC_OPTS=()
+    UVC_AUDIO_INPUT_INDEX=""
+    case "${OS_TYPE}" in
+        windows)
+            # a large real-time buffer: DirectShow drops frames once it fills
+            UVC_OPTS=(-f dshow -rtbufsize 1024M -thread_queue_size 1024)
+            if [[ "${UVC_FMT}" != "Auto" ]] ; then
+                case "${UVC_FMT}" in
+                    mjpeg|h264|hevc|v210|r210|v410|dvvideo|mpeg2video) UVC_OPTS+=(-vcodec "${UVC_FMT}") ;;
+                    *) UVC_OPTS+=(-pixel_format "${UVC_FMT}") ;;
+                esac
+            fi
+            [[ "${UVC_SIZE}" != "Auto" ]] && UVC_OPTS+=(-video_size "${UVC_SIZE}")
+            [[ "${UVC_RATE}" != "Auto" ]] && UVC_OPTS+=(-framerate "${UVC_RATE}")
+            if [[ -n "${UVC_AUDIO_DEVICE}" ]] ; then
+                UVC_OPTS+=(-i "video=${UVC_VIDEO_DEVICE}:audio=${UVC_AUDIO_DEVICE}")
+                UVC_AUDIO_INPUT_INDEX=0
+            else
+                UVC_OPTS+=(-i "video=${UVC_VIDEO_DEVICE}")
+            fi
+            ;;
+        macOS)
+            UVC_OPTS=(-f avfoundation -thread_queue_size 1024)
+            [[ "${UVC_FMT}" != "Auto" ]] && UVC_OPTS+=(-pixel_format "${UVC_FMT}")
+            [[ "${UVC_SIZE}" != "Auto" ]] && UVC_OPTS+=(-video_size "${UVC_SIZE}")
+            [[ "${UVC_RATE}" != "Auto" ]] && UVC_OPTS+=(-framerate "${UVC_RATE}")
+            UVC_OPTS+=(-i "${UVC_VIDEO_DEVICE}:${UVC_AUDIO_DEVICE:-none}")
+            [[ -n "${UVC_AUDIO_DEVICE}" ]] && UVC_AUDIO_INPUT_INDEX=0
+            ;;
+        *)
+            UVC_OPTS=(-f v4l2 -thread_queue_size 1024)
+            [[ "${UVC_FMT}" != "Auto" ]] && UVC_OPTS+=(-input_format "${UVC_FMT}")
+            [[ "${UVC_SIZE}" != "Auto" ]] && UVC_OPTS+=(-video_size "${UVC_SIZE}")
+            [[ "${UVC_RATE}" != "Auto" ]] && UVC_OPTS+=(-framerate "${UVC_RATE}")
+            UVC_OPTS+=(-i "${UVC_VIDEO_DEVICE}")
+            if [[ -n "${UVC_AUDIO_DEVICE}" ]] ; then
+                UVC_OPTS+=(-f alsa -thread_queue_size 1024 -i "${UVC_AUDIO_DEVICE}")
+                UVC_AUDIO_INPUT_INDEX=1
+            fi
+            ;;
+    esac
+    GRAB_INPUT+=("${UVC_OPTS[@]}")
+    if [[ -z "${UVC_AUDIO_INPUT_INDEX}" ]] ; then
+        GRAB_INPUT+=(-f lavfi -i "anullsrc=r=48000:cl=stereo")
+        UVC_AUDIO_INPUT_INDEX=1
+    fi
+    if [[ "${UVC_AUDIO_INPUT_INDEX}" != 0 ]] ; then
+        AUDIOMAP="${AUDIOMAP//0:a:0/${UVC_AUDIO_INPUT_INDEX}:a:0}"
+    fi
+}
+
+# UVC options: picture format, colour, scan and aspect from the chosen mode
+# (a UVC device has no broadcast standard to look them up from)
+_uvc_review_options(){
+    if [[ -z "${UVC_VIDEO_DEVICE}" ]] ; then
+        _report -w "Error: No UVC video device is selected (UVC_VIDEO_DEVICE). Please choose one in the Qt6 GUI's UVC tab or set it in the configuration file at ${CONFIG_FILE}."
+        exit 2
+    fi
+    unset UVC_COPY
+    if [[ "${UVC_RECORD_CHOICE}" = "Stream copy" ]] ; then
+        # the device's own stream, untouched: nothing decodes it for an
+        # access copy, frame MD5s or QC data
+        UVC_COPY="Y"
+        MP4_CHOICE="false"
+        QCTOOLSXML_V2_CHOICE="false"
+        FRAMEMD5_CHOICE="false"
+    fi
+    _review_option "VIDEO_BIT_DEPTH_CHOICE" "${VIDEO_BITDEPTH_OPTIONS[@]}"
+    ASPLIT_N=$((1 + ($([[ "${MP4_CHOICE}" = "true" ]] && echo 1 || echo 0)) + ($([[ "${QCTOOLSXML_V2_CHOICE}" = "true" ]] && echo 1 || echo 0))))
+    if [[ "${AUDIO_MAPPING_CHOICE}" == *"3 & 4"* ]] ; then
+        _report -w "The audio channel mapping \"${AUDIO_MAPPING_CHOICE}\" needs channels 3 and 4; a UVC audio device is stereo. Please choose a mapping from channels 1 & 2."
+        exit 2
+    fi
+    _review_option "AUDIO_MAPPING_CHOICE" "${CHANNEL_MAPPING_OPTIONS[@]}"
+    local UVC_W="" UVC_H=""
+    if [[ "${UVC_SIZE_CHOICE}" =~ ^([0-9]+)x([0-9]+)$ ]] ; then
+        UVC_W="${BASH_REMATCH[1]}"
+        UVC_H="${BASH_REMATCH[2]}"
+    fi
+    STANDARD=""
+    VIDEO_INPUT="${UVC_VIDEO_DEVICE_NAME:-${UVC_VIDEO_DEVICE}}"
+    AUDIO_INPUT="${UVC_AUDIO_DEVICE_NAME:-${UVC_AUDIO_DEVICE:-none (silent track)}}"
+    # FFV1 slices by picture size, as for the card's standards
+    if [[ -z "${UVC_H}" || "${UVC_H}" -le 576 ]] ; then
+        FFV1_SLICES=24
+    elif [[ "${UVC_H}" -le 720 ]] ; then
+        FFV1_SLICES=64
+    elif [[ "${UVC_H}" -le 1080 ]] ; then
+        FFV1_SLICES=128
+    else
+        FFV1_SLICES=512
+    fi
+    # colour: SD 525 / 625 lines, otherwise HD
+    if [[ "${UVC_H}" = "480" || "${UVC_H}" = "486" ]] ; then
+        SET_COLOR_PRIMARIES="smpte170m" ; SET_COLOR_TRC="bt709" ; SET_COLORSPACE="smpte170m"
+    elif [[ "${UVC_H}" = "576" ]] ; then
+        SET_COLOR_PRIMARIES="bt470bg" ; SET_COLOR_TRC="bt709" ; SET_COLORSPACE="bt470bg"
+    else
+        SET_COLOR_PRIMARIES="bt709" ; SET_COLOR_TRC="bt709" ; SET_COLORSPACE="bt709"
+    fi
+    case "${UVC_SCAN_CHOICE}" in
+        *"top field"*)    SET_FIELD_MODE="tff" ;;
+        *"bottom field"*) SET_FIELD_MODE="bff" ;;
+        *)                SET_FIELD_MODE="prog" ;;
+    esac
+    # broadcast (limited) range out: full-range (MJPEG) frames are converted
+    SET_RANGE="limited"
+    # (a stream-copy recording takes the device's frames as they are; the
+    # filter still shapes its monitor / passthrough picture)
+    if [[ "${PIXEL_FORMAT}" = "yuv422p10" ]] ; then
+        RECORDINGFILTER+=",format=yuv422p10le"
+    else
+        RECORDINGFILTER+=",format=yuv422p"
+    fi
+    RECORDINGFILTER+=",setparams=range=${SET_RANGE}:color_primaries=${SET_COLOR_PRIMARIES}:color_trc=${SET_COLOR_TRC}:colorspace=${SET_COLORSPACE}:field_mode=${SET_FIELD_MODE}"
+    # an SD raster is not square-pixel: its display aspect comes from the
+    # choice; HD and computer rasters from a UVC device are square-pixel
+    if [[ "${UVC_W}" =~ ^(720|704)$ && "${UVC_H}" =~ ^(480|486|576)$ ]] ; then
+        _review_option -n -d "4/3" "ASPECT_RATIO_CHOICE" "${ASPECT_RATIO_OPTIONS[@]}"
+        if [[ "${ASPECT_RATIO_CHOICE}" == "16/9"* ]] ; then
+            RECORDINGFILTER+=",setdar=16/9"
+            RECORDINGFILTER_MP4+=",setdar=16/9"
+        else
+            RECORDINGFILTER+=",setdar=4/3"
+            RECORDINGFILTER_MP4+=",setdar=4/3"
+        fi
+    else
+        RECORDINGFILTER_MP4+=",setsar=1"
+    fi
+    # the access MP4's H.264 level and bitrate, as the card's standards set
+    # them for the same raster and rate
+    local UVC_FAST="N"
+    case "${UVC_FPS_CHOICE}" in
+        50|59.94|60) UVC_FAST="Y" ;;
+    esac
+    if [[ -n "${UVC_H}" && "${UVC_H}" -le 576 ]] ; then
+        ACCESS_MP4_LEVEL="3.1" ; ACCESS_MP4_BITRATE="3500k"
+    elif [[ -n "${UVC_H}" && "${UVC_H}" -le 720 ]] ; then
+        ACCESS_MP4_LEVEL="3.2"
+        [[ "${UVC_FAST}" = "Y" ]] && ACCESS_MP4_BITRATE="7000k" || ACCESS_MP4_BITRATE="5000k"
+    elif [[ -n "${UVC_H}" && "${UVC_H}" -gt 1080 ]] ; then
+        ACCESS_MP4_LEVEL="5.1" ; ACCESS_MP4_BITRATE="30000k"
+    elif [[ "${UVC_FAST}" = "Y" || -z "${UVC_H}" ]] ; then
+        ACCESS_MP4_LEVEL="4.2" ; ACCESS_MP4_BITRATE="12000k"
+    else
+        ACCESS_MP4_LEVEL="4.0" ; ACCESS_MP4_BITRATE="10000k"
+    fi
+    # the card records 48 kHz; resample a 44.1 / 32 kHz device to match
+    MIDDLEOPTIONS_PRES+=(-ar 48k)
+}
+
 _setup_vrecord_input(){
     _set_ffmpeg_loglevel(){
         if [[ "$VERBOSE" = "true" ]] ; then
@@ -863,6 +1026,9 @@ _setup_vrecord_input(){
             GRAB_INPUT+=("device://${DVRESCUE_INPUT_INDEX}")
             GRAB_INPUT+=(--capture)
         fi
+    elif [[ "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
+        _set_ffmpeg_loglevel
+        _uvc_grab_input
     elif [[ "${DEVICE_INPUT_CHOICE}" = 2 ]] ; then
         _set_ffmpeg_loglevel
         #Mac Options
@@ -965,7 +1131,7 @@ _setup_vrecord_process(){
     fi
     _strip_drawtext "${PLAYBACKFILTER}"
     PLAYBACKFILTER="${STRIPPED_FILTER}"
-    if [[ "${DEVICE_INPUT_CHOICE}" = 0 ]] ; then
+    if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
         WINDOW_NAME="mode:${RUNTYPE} - video:'${VIDEO_INPUT}' audio:'${AUDIO_INPUT}' - to end recording press q, esc, or close video window"
         # DEVICE_INPUT_CHOICE=0 is decklink, other DEVICE_INPUT_CHOICE values don't yet use such filtering
         if [[ "${VRECORD_HEADLESS}" = "1" || -n "${VRECORD_MONITOR_PIPE}" ]] ; then
@@ -975,6 +1141,7 @@ _setup_vrecord_process(){
             # (the tee muxer aborts the capture if its pipe slave closes early)
             VRECORD_STEPS="2"
         elif [[ "${RUNTYPE}" = "record" || \
+            "${DEVICE_INPUT_CHOICE}" = 3 || \
             "${SIGNAL_INPUT}" = 'true' || \
             "${PLAYBACKVIEW_CHOICE_PASS}" = "Audio + Video" || \
             "${MEDIA_PLAYER_CHOICE}" = "mpv" || \
@@ -999,7 +1166,7 @@ _setup_vrecord_process(){
             BENCHMARK_SUMMARY_NAME="${LOGDIR}/${FULL_OUTPUT_ID}_ffmpeg_benchmark_summary.txt"
             RECORD_COMMAND+=(-benchmark -benchmark_all)
         fi
-        if [[ "${SIGNAL_INPUT}" != 'true' ]] && [[ -z "${ALT_INPUT}" ]] ; then
+        if [[ "${SIGNAL_INPUT}" != 'true' ]] && [[ -z "${ALT_INPUT}" ]] && [[ "${DEVICE_INPUT_CHOICE}" = 0 ]] ; then
             MIDDLEOPTIONS_PRES+=(-map_metadata 0:s:v:0)
             if [[ "${CONTAINER_CHOICE}" != "Matroska" ]] ; then
                 TC_TMP=$(_maketemp .timecode.txt)
@@ -1014,7 +1181,24 @@ _setup_vrecord_process(){
             MIDDLEOPTIONS_PRES+=(-metadata:s:v:0 encoder="${VIDEOCODECNAME}")
         fi
         RECORD_COMMAND+=("${MIDDLEOPTIONS_PRES[@]}" "${MIDDLEOPTIONS_ALL[@]}")
-        if [[ "${RUNTYPE}" = "record" ]] ; then
+        if [[ "${RUNTYPE}" = "record" && "${UVC_COPY}" = "Y" ]] ; then
+            # UVC stream copy: the device's own video stream (MJPEG / H.264 /
+            # raw) into the file untouched, the audio encoded as for a card;
+            # the monitor pipe carries the same copied stream
+            AUDIO_TEE_SELECT_MAP=""
+            EXTRAOPTIONS+=(-c:a:0 pcm_s24le)
+            for AUD_IDX in "${AUDIO_CHANNEL_IDX[@]}" ; do
+                AUDIO_TEE_SELECT_MAP+="${AUDIO_TEE_SELECT_MAP:+,}a\\\\:${AUD_IDX}"
+                for OPTION in "${AUDIO_MIDDLEOPTIONS_TEMPLATE[@]}" ; do
+                    RECORD_COMMAND+=("${OPTION//:X/:${AUD_IDX}}")
+                done
+            done
+            RECORD_COMMAND+=(-shortest)
+            RECORD_COMMAND+=(-filter_complex "${AUDIOMAP}" -map 0:v:0 "${AUDIO_CHANNEL_MAP[@]}" -c:v:0 copy "${EXTRAOPTIONS[@]}")
+            RECORD_COMMAND_TEE_STR="[f=${FORMAT}:select=v\\\\:0,${AUDIO_TEE_SELECT_MAP}]${VRECORD_OUTPUT}"
+            RECORD_COMMAND_TEE_STR+="|[f=nut:onfail=abort:select=v\\\\:0,${AUDIO_TEE_SELECT_MAP},a\\\\:0]pipe:1"
+            RECORD_COMMAND+=(-f tee "${RECORD_COMMAND_TEE_STR}")
+        elif [[ "${RUNTYPE}" = "record" ]] ; then
 
             # construct the video stream processing
             MAIN_V_PADNAME="MAIN_V"
@@ -1071,7 +1255,7 @@ _setup_vrecord_process(){
 
             # relay the video feed to the capture device output during recording when the preview relay is enabled
             unset RELAY_DEV RELAY_V_IDX
-            if [[ "${PREVIEW_RELAY_CHOICE}" = "true" ]] ; then
+            if [[ "${PREVIEW_RELAY_CHOICE}" = "true" && "${DEVICE_INPUT_CHOICE}" = 0 ]] ; then
                 RELAY_DEV="${PREVIEW_RELAY_DEV_CHOICE:-${DECKLINK_INPUT_CHOICE}}"
                 if [[ -n "${RELAY_DEV}" ]] ; then
                     RELAY_V_IDX="${VIDEO_STREAM_IDX}"
@@ -1145,6 +1329,8 @@ _setup_vrecord_process(){
         else
             if [[ "${SIGNAL_INPUT}" = 'true' ]] ; then
                 AUD_PIPE_MAP='1:a'
+            elif [[ "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
+                AUD_PIPE_MAP="${UVC_AUDIO_INPUT_INDEX}:a"
             else
                 AUD_PIPE_MAP='0:a'
             fi
@@ -1231,9 +1417,9 @@ _setup_vrecord_process(){
             # box and letterbox the view). Resizable / fullscreen as usual.
             FFPLAY_OPTIONS+=(-y "${VRECORD_FFPLAY_HEIGHT:-720}")
         fi
-        if [[ "${DEVICE_INPUT_CHOICE}" = 0 ]] && [[ "${PLAYBACKVIEW_CHOICE_PASS}" = "Audio + Video" ]] && [[ "${RUNTYPE}" = "passthrough" || "${RUNTYPE}" = 'audiopassthrough' ]] ; then
+        if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] && [[ "${PLAYBACKVIEW_CHOICE_PASS}" = "Audio + Video" ]] && [[ "${RUNTYPE}" = "passthrough" || "${RUNTYPE}" = 'audiopassthrough' ]] ; then
             FFPLAY_OPTIONS+=(-f lavfi "amovie='pipe\:0':${PLAYBACKFILTER}")
-        elif [[ "${DEVICE_INPUT_CHOICE}" = 0 ]] && [[ "${PLAYBACKVIEW_CHOICE}" = "Audio + Video" ]] && [[ "${RUNTYPE}" = "record" ]] ; then
+        elif [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] && [[ "${PLAYBACKVIEW_CHOICE}" = "Audio + Video" ]] && [[ "${RUNTYPE}" = "record" ]] ; then
             FFPLAY_OPTIONS+=(-f lavfi "amovie='pipe\:0':${PLAYBACKFILTER}")
         elif [[ "${DEVICE_INPUT_CHOICE}" = 2 ]] ; then
             FFPLAY_OPTIONS+=(-f lavfi "amovie='pipe\:0',${PLAYBACKFILTER}")
@@ -1246,7 +1432,7 @@ _setup_vrecord_process(){
             else
                 FFPLAY_OPTIONS+=(-i -)
             fi
-            if [[ "${OS_TYPE}" = "windows" && "${DEVICE_INPUT_CHOICE}" = 0 ]] ; then
+            if [[ "${OS_TYPE}" = "windows" ]] && [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
                 _add_view_cycle
             elif [[ -n "${PLAYBACKFILTER}" ]] ; then
                 FFPLAY_OPTIONS+=(-vf "${PLAYBACKFILTER}")
@@ -3973,6 +4159,8 @@ _review_all_options(){
         _review_option -n -d "40/33" "NTSC_169_SAR_CHOICE" "${NTSC_169_SAR_OPTIONS[@]}"
         _review_option -n -d "12/11" "PAL_43_SAR_CHOICE"   "${PAL_43_SAR_OPTIONS[@]}"
         _review_option -n -d "16/11" "PAL_169_SAR_CHOICE"  "${PAL_169_SAR_OPTIONS[@]}"
+    elif [[ "${DEVICE_INPUT_CHOICE}" = "3" ]] ; then
+        _uvc_review_options
     elif [[ "${DEVICE_INPUT_CHOICE}" = "1" ]] ; then
         _review_option -n "DVRESCUE_INPUT_CHOICE" "${DVRESCUE_DEVICES[@]}"
     elif [[ "${DEVICE_INPUT_CHOICE}" = "2" ]] ; then
@@ -3998,7 +4186,7 @@ _review_all_options(){
     else
         _review_option -d "Visual" "PLAYBACKVIEW_CHOICE" "${PLAYBACKVIEW_OPTIONS[@]}"
     fi
-    if [[ "${DEVICE_INPUT_CHOICE}" = 0 ]] ; then
+    if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
         MIDDLEOPTIONS_ALL+=(-metadata creation_time=now)
         MIDDLEOPTIONS_PRES+=(${EXTRAOUTPUTOPTIONS[@]})
     elif [[ "${DEVICE_INPUT_CHOICE}" = "1" ]] ; then
@@ -4720,17 +4908,24 @@ fi
 
 # audio bit depth for PCM / FLAC (read by the codec lookups below)
 _review_option -n -d "24-bit" "AUDIO_BIT_DEPTH_CHOICE" "${AUDIO_BIT_DEPTH_OPTIONS[@]}"
-if [[ "${DEVICE_INPUT_CHOICE}" = "0" ]] ; then
+if [[ "${DEVICE_INPUT_CHOICE}" = "0" || "${DEVICE_INPUT_CHOICE}" = "3" ]] ; then
     if [[ "${AUDIO_CODEC_CHOICE}" = "Opus" ]] && [[ "${CONTAINER_CHOICE}" != "Matroska" ]] && [[ "${CONTAINER_CHOICE}" != "MP4" ]] ; then
         _report -w "Opus audio can only be recorded to Matroska or MP4 (not ${CONTAINER_CHOICE}). Please choose another audio codec or file format in ${SCRIPTNAME} -e or the configuration file at ${CONFIG_FILE}."
         exit 2
     fi
-    if [[ "${DECKLINK_AUDIO_CHANNELS_CHOICE}" = "2" ]] && [[ "${AUDIO_MAPPING_CHOICE}" == *"3 & 4"* ]] ; then
+    if [[ "${DEVICE_INPUT_CHOICE}" = "0" ]] && [[ "${DECKLINK_AUDIO_CHANNELS_CHOICE}" = "2" ]] && [[ "${AUDIO_MAPPING_CHOICE}" == *"3 & 4"* ]] ; then
         _report -w "The audio channel mapping \"${AUDIO_MAPPING_CHOICE}\" needs channels 3 and 4, but only 2 capture channels are selected. Please choose 4 or more capture channels or another mapping."
         exit 2
     fi
     _review_option "CONTAINER_CHOICE" "${CONTAINER_OPTIONS[@]}"
-    _review_option "VIDEO_CODEC_CHOICE" "${VIDEO_CODEC_OPTIONS[@]}"
+    if [[ "${UVC_COPY}" = "Y" ]] ; then
+        # stream copy: no encoder options for the video
+        _review_option -n "VIDEO_CODEC_CHOICE" "${VIDEO_CODEC_OPTIONS[@]}"
+        VIDEOCODECNAME="device stream (${UVC_FORMAT_CHOICE:-Auto}, copied)"
+        SUFFIX="_copy"
+    else
+        _review_option "VIDEO_CODEC_CHOICE" "${VIDEO_CODEC_OPTIONS[@]}"
+    fi
     _review_option "AUDIO_CODEC_CHOICE" "${AUDIO_CODEC_OPTIONS[@]}"
     if [[ "${FORMAT}" = "matroska" ]] ; then
         _review_option "EMBED_LOGS_CHOICE" "${EMBED_LOGS_OPTIONS[@]}"
@@ -4794,6 +4989,8 @@ fi
 
 if [[ "${DEVICE_INPUT_CHOICE}" = "0" ]] ; then
     _report -d "Summary: ${VIDEOCODECNAME}/${FORMAT} ${PIXEL_FORMAT} file from ${STANDARD} ${VIDEO_INPUT} ${AUDIO_INPUT}. ${TECHNICIAN_TEXT} Frame MD5s=${FRAMEMD5_CHOICE} Inputs recorded to ${VRECORD_OUTPUT} and Auxiliary Files created in ${LOGDIR}. ${DURATION_TEXT}"
+elif [[ "${DEVICE_INPUT_CHOICE}" = "3" ]] ; then
+    _report -d "Summary: ${VIDEOCODECNAME}/${FORMAT} file from UVC device ${VIDEO_INPUT} (${UVC_FORMAT_CHOICE:-Auto} ${UVC_SIZE_CHOICE:-Auto} @ ${UVC_FPS_CHOICE:-Auto}, ${UVC_SCAN_CHOICE:-Progressive}), audio ${AUDIO_INPUT}. ${TECHNICIAN_TEXT} Frame MD5s=${FRAMEMD5_CHOICE} Inputs recorded to ${VRECORD_OUTPUT} and Auxiliary Files created in ${LOGDIR}. ${DURATION_TEXT}"
 elif [[ "${DEVICE_INPUT_CHOICE}" = "1" ]] ; then
     _report -d "Summary: Copying video from ${DVRESCUE_INPUT_CHOICE}. ${TECHNICIAN_TEXT} Inputs recorded to ${VRECORD_OUTPUT} and Auxiliary Files created in ${LOGDIR}. ${DURATION_TEXT}"
 elif [[ "${DEVICE_INPUT_CHOICE}" = "2" ]] ; then
@@ -4871,6 +5068,11 @@ if [[ "${DEVICE_INPUT_CHOICE}" = 0 ]] ; then
         _writeingestlog "video_card_driver_version" "${VIDEO_CARD_DRIVER_VERSION}"
     fi
     _writeingestlog "video_card_name" "${DECKLINK_INPUT_CHOICE}"
+elif [[ "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
+    _writeingestlog "video_capture_device" "${UVC_VIDEO_DEVICE_NAME:-${UVC_VIDEO_DEVICE}}"
+    _writeingestlog "audio_capture_device" "${UVC_AUDIO_DEVICE_NAME:-${UVC_AUDIO_DEVICE:-none (silent track)}}"
+    _writeingestlog "capture_api" "$(case "${OS_TYPE}" in windows) echo DirectShow ;; macOS) echo AVFoundation ;; *) echo V4L2 ;; esac)"
+    _writeingestlog "capture_mode" "${UVC_FORMAT_CHOICE:-Auto} ${UVC_SIZE_CHOICE:-Auto} @ ${UVC_FPS_CHOICE:-Auto} fps, ${UVC_SCAN_CHOICE:-Progressive}, ${UVC_RECORD_CHOICE:-Encode}"
 fi
 
 echo -e "${LOG_OF_OPTIONS}" >> "${INGESTLOG}"
@@ -4927,7 +5129,7 @@ _mv_tmp_file "${VRECORD_INPUT_TMP}" "${FULL_CAPTURE_LOG}"
 _writeingestlog "datetime_end" "$(_get_iso8601)"
 trap _cleanup SIGHUP SIGINT SIGTERM
 
-if [[ "${DEVICE_INPUT_CHOICE}" = 0 ]] ; then
+if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
     # timecode document handling
     if [[ -f "${TC_TMP}" ]] ; then
         _mv_tmp_file "${TC_TMP}" "${TIMECODE_LOG}"

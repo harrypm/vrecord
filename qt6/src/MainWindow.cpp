@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "UvcCapture.h"
 
 #include <QSysInfo>
 
@@ -1155,6 +1156,80 @@ void MainWindow::buildUi() {
     audioRoot->addStretch();
     m_tabs->addTab(audioTab, QStringLiteral("Audio"));
 
+    // ---- UVC: any capture device the system's capture API reaches
+    m_uvcVideoCombo = new QComboBox(this);
+    m_uvcAudioCombo = new QComboBox(this);
+    m_uvcFormatCombo = makeCombo({Uvc::kAuto});
+    m_uvcSizeCombo = makeCombo({Uvc::kAuto});
+    m_uvcRateCombo = makeCombo({Uvc::kAuto});
+    m_uvcScanCombo = makeCombo(Uvc::scanChoices());
+    m_uvcRecordCombo = makeCombo(Uvc::recordChoices());
+    for (QComboBox* combo : {m_uvcVideoCombo, m_uvcAudioCombo}) {
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo->setMinimumContentsLength(24);
+    }
+    m_uvcVideoCombo->setToolTip(QStringLiteral("The capture device (%1): USB capture sticks, HDMI grabbers, webcams ...")
+                                    .arg(Uvc::apiName(Uvc::currentApi())));
+    m_uvcAudioCombo->setToolTip(QStringLiteral("Its audio device. None: the recording gets a silent stereo track."));
+    m_uvcFormatCombo->setToolTip(QStringLiteral("What the device sends: a compressed stream (mjpeg, h264) or raw pixels (yuyv422, nv12, uyvy422 ...).\n"
+                                                "Raw formats are lossless but need more USB bandwidth; Auto lets the device choose."));
+    m_uvcSizeCombo->setToolTip(QStringLiteral("Picture size the device delivers (the sizes it lists for the format)."));
+    m_uvcRateCombo->setToolTip(QStringLiteral("Frames per second (the rates the device lists for the format and size)."));
+    m_uvcScanCombo->setToolTip(QStringLiteral("How the recording is flagged. Capture sticks fed from a VCR or camcorder deliver\n"
+                                              "interlaced SD as frames: choose the field order of the source (PAL / most DV: top first, NTSC DV: bottom first)."));
+    m_uvcRecordCombo->setToolTip(QStringLiteral("Encode: decoded and recorded with the Decklink tab's codec, container, access MP4, framemd5 and QC files.\n"
+                                                "Stream copy: the device's own stream (for example MJPEG) into the container untouched -\n"
+                                                "no re-encode, but no access MP4, framemd5 or QC files."));
+    auto* uvcRefreshButton = new QPushButton(styleIcon(QStyle::SP_BrowserReload), QString(), this);
+    uvcRefreshButton->setIconSize(QSize(20, 20));
+    uvcRefreshButton->setFixedSize(32, 28);
+    uvcRefreshButton->setToolTip(QStringLiteral("List the capture devices again"));
+    auto* uvcTab = new QWidget(this);
+    auto* uvcRoot = new QVBoxLayout(uvcTab);
+    auto* uvcIntro = new QLabel(QStringLiteral("Other capture cards and USB devices, through %1. Record, Passthrough and the live preview use this device "
+                                               "when Input Mode is UVC; the codec, container and side files follow the Decklink tab.")
+                                    .arg(Uvc::apiName(Uvc::currentApi())), uvcTab);
+    uvcIntro->setWordWrap(true);
+    auto* uvcDeviceBox = new QGroupBox(QStringLiteral("Capture device"), uvcTab);
+    auto* uvcDeviceLayout = new QGridLayout(uvcDeviceBox);
+    uvcDeviceLayout->addWidget(new QLabel(QStringLiteral("Video device"), uvcDeviceBox), 0, 0);
+    uvcDeviceLayout->addWidget(m_uvcVideoCombo, 0, 1);
+    uvcDeviceLayout->addWidget(uvcRefreshButton, 0, 2);
+    uvcDeviceLayout->addWidget(new QLabel(QStringLiteral("Audio device"), uvcDeviceBox), 1, 0);
+    uvcDeviceLayout->addWidget(m_uvcAudioCombo, 1, 1);
+    uvcDeviceLayout->setColumnStretch(1, 1);
+    auto* uvcModeBox = new QGroupBox(QStringLiteral("Mode"), uvcTab);
+    auto* uvcModeLayout = new QGridLayout(uvcModeBox);
+    uvcModeLayout->addWidget(new QLabel(QStringLiteral("Format"), uvcModeBox), 0, 0);
+    uvcModeLayout->addWidget(m_uvcFormatCombo, 1, 0);
+    uvcModeLayout->addWidget(new QLabel(QStringLiteral("Size"), uvcModeBox), 0, 1);
+    uvcModeLayout->addWidget(m_uvcSizeCombo, 1, 1);
+    uvcModeLayout->addWidget(new QLabel(QStringLiteral("Frame rate"), uvcModeBox), 0, 2);
+    uvcModeLayout->addWidget(m_uvcRateCombo, 1, 2);
+    uvcModeLayout->addWidget(new QLabel(QStringLiteral("Scan"), uvcModeBox), 0, 3);
+    uvcModeLayout->addWidget(m_uvcScanCombo, 1, 3);
+    auto* uvcRecordBox = new QGroupBox(QStringLiteral("Recording"), uvcTab);
+    auto* uvcRecordLayout = new QHBoxLayout(uvcRecordBox);
+    uvcRecordLayout->addWidget(new QLabel(QStringLiteral("Video"), uvcRecordBox));
+    uvcRecordLayout->addWidget(m_uvcRecordCombo);
+    auto* uvcRecordNote = new QLabel(QStringLiteral("Encode = as for a card. Stream copy = the device's own video untouched (no access MP4, framemd5 or QC files)."), uvcRecordBox);
+    uvcRecordNote->setWordWrap(true);
+    uvcRecordLayout->addWidget(uvcRecordNote, 1);
+    uvcRoot->addWidget(uvcIntro);
+    uvcRoot->addWidget(uvcDeviceBox);
+    uvcRoot->addWidget(uvcModeBox);
+    uvcRoot->addWidget(uvcRecordBox);
+    uvcRoot->addStretch();
+    m_tabs->addTab(uvcTab, QStringLiteral("UVC"));
+    connect(uvcRefreshButton, &QPushButton::clicked, this, &MainWindow::refreshUvcDevices);
+    // the device list costs a second or two: listed the first time the tab
+    // (or the UVC input) is used, not at start-up
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this, uvcTab](int index) {
+        if (m_tabs->widget(index) == uvcTab && !m_uvcListed) {
+            refreshUvcDevices();
+        }
+    });
+
     m_waveformScaleCombo = makeCombo(VrecordOptions::waveformScales());
     m_signalViewCombo = makeCombo(VrecordOptions::signalViews());
     m_signalIntCombo = makeCombo(VrecordOptions::signalInterlacements());
@@ -1681,13 +1756,14 @@ void MainWindow::buildUi() {
     inputModeLayout->setContentsMargins(12, 0, 0, 0);
     inputModeLayout->setSpacing(12);
     auto* inputModeLabel = new QLabel(QStringLiteral("Input Mode"), inputModeBox);
-    inputModeLabel->setToolTip(QStringLiteral("What Record / Passthrough capture: DeckLink video, DV (FireWire) or audio only"));
+    inputModeLabel->setToolTip(QStringLiteral("What Record / Passthrough capture: DeckLink video, DV (FireWire), audio only, or a UVC / USB capture device (UVC tab)"));
     inputModeLayout->addWidget(inputModeLabel);
     // (a plain pair list, not QMap::asKeyValueRange: that is Qt 6.4+, and
     // Ubuntu 22.04 / Mint 21 ship Qt 6.2)
     const QList<QPair<QString, QString>> inputModes{{QStringLiteral("0"), QStringLiteral("DeckLink")},
                                                     {QStringLiteral("1"), QStringLiteral("DV")},
-                                                    {QStringLiteral("2"), QStringLiteral("Audio")}};
+                                                    {QStringLiteral("2"), QStringLiteral("Audio")},
+                                                    {QStringLiteral("3"), QStringLiteral("UVC")}};
     for (const auto& entry : inputModes) {
         auto* radio = new QRadioButton(entry.second, inputModeBox);
         m_inputChoiceRadios.insert(entry.first, radio);
@@ -1969,6 +2045,37 @@ void MainWindow::buildUi() {
             startPreviewQuietly();
         }
     };
+    // UVC: a new device lists its modes; any change relaunches a UVC preview
+    connect(m_uvcVideoCombo, &QComboBox::activated, this, [this, restartPreviewIfRunning](int) {
+        refreshUvcModes();
+        restartPreviewIfRunning();
+    });
+    connect(m_uvcFormatCombo, &QComboBox::activated, this, [this, restartPreviewIfRunning](int) {
+        updateUvcModeChoices();
+        restartPreviewIfRunning();
+    });
+    connect(m_uvcSizeCombo, &QComboBox::activated, this, [this, restartPreviewIfRunning](int) {
+        updateUvcModeChoices();
+        restartPreviewIfRunning();
+    });
+    for (QComboBox* combo : {m_uvcAudioCombo, m_uvcRateCombo}) {
+        connect(combo, &QComboBox::activated, this, [restartPreviewIfRunning](int) { restartPreviewIfRunning(); });
+    }
+    for (QComboBox* combo : {m_uvcScanCombo, m_uvcRecordCombo}) {
+        connect(combo, &QComboBox::activated, this, [this](int) { updateDerivedState(); });
+    }
+    // switching the input (DeckLink <-> UVC) moves a running preview to it
+    for (auto* radio : m_inputChoiceRadios) {
+        connect(radio, &QRadioButton::toggled, this, [this, radio, restartPreviewIfRunning](bool checked) {
+            if (!checked || m_populating) {
+                return;
+            }
+            if (radio == m_inputChoiceRadios.value(QStringLiteral("3")) && !m_uvcListed) {
+                refreshUvcDevices();
+            }
+            restartPreviewIfRunning();
+        });
+    }
     // the relay is part of the preview process: toggling it (or its device /
     // the audio feeding it) relaunches the preview, starting it if needed
     const auto restartPreviewForRelay = [this] {
@@ -2192,6 +2299,31 @@ void MainWindow::populateFromConfig() {
     setChoice(m_outputRateCombo, m_config.value(QStringLiteral("OUTPUT_RATE_CONVERSION_CHOICE")), PlayoutConversion::rateChoices().first());
     m_gpuDecodeCheck->setChecked(m_config.value(QStringLiteral("OUTPUT_GPU_DECODE_CHOICE"), QStringLiteral("true")) != QStringLiteral("false"));
     setChoice(m_outputPairCombo, m_config.value(QStringLiteral("OUTPUT_PAIR_CHOICE")), QStringLiteral("1/2"));
+    // UVC: the saved devices / mode stand until the devices are listed
+    {
+        const auto keepDevice = [](QComboBox* combo, const QString& id, const QString& name, bool withNone) {
+            if (withNone && combo->findData(QString()) < 0) {
+                combo->insertItem(0, QStringLiteral("None (silent track)"), QString());
+            }
+            if (!id.isEmpty() && combo->findData(id) < 0) {
+                combo->addItem(name.isEmpty() ? id : name, id);
+            }
+            combo->setCurrentIndex(qMax(0, combo->findData(id)));
+        };
+        keepDevice(m_uvcVideoCombo, m_config.value(QStringLiteral("UVC_VIDEO_DEVICE")), m_config.value(QStringLiteral("UVC_VIDEO_DEVICE_NAME")), false);
+        keepDevice(m_uvcAudioCombo, m_config.value(QStringLiteral("UVC_AUDIO_DEVICE")), m_config.value(QStringLiteral("UVC_AUDIO_DEVICE_NAME")), true);
+        for (const auto& [combo, key] : {std::pair{m_uvcFormatCombo, QStringLiteral("UVC_FORMAT_CHOICE")},
+                                         std::pair{m_uvcSizeCombo, QStringLiteral("UVC_SIZE_CHOICE")},
+                                         std::pair{m_uvcRateCombo, QStringLiteral("UVC_FPS_CHOICE")}}) {
+            const QString value = m_config.value(key, Uvc::kAuto);
+            if (combo->findText(value) < 0) {
+                combo->addItem(value);
+            }
+            combo->setCurrentIndex(combo->findText(value));
+        }
+        setChoice(m_uvcScanCombo, m_config.value(QStringLiteral("UVC_SCAN_CHOICE")), Uvc::scanChoices().first());
+        setChoice(m_uvcRecordCombo, m_config.value(QStringLiteral("UVC_RECORD_CHOICE")), Uvc::recordChoices().first());
+    }
     m_testSignalOutputCheck->setChecked(m_config.value(QStringLiteral("TEST_SIGNAL_OUTPUT_CHOICE")) == QStringLiteral("true"));
     m_mediaIdTypeEdit->setText(m_config.value(QStringLiteral("MEDIA_ID_TYPE")));
     m_webVttExtraEdit->setText(m_config.value(QStringLiteral("WEBVTT_EXTRA")));
@@ -2270,6 +2402,22 @@ void MainWindow::syncConfigFromUi() {
     m_config.setValue(QStringLiteral("OUTPUT_RATE_CONVERSION_CHOICE"), m_outputRateCombo->currentText());
     m_config.setValue(QStringLiteral("OUTPUT_GPU_DECODE_CHOICE"), m_gpuDecodeCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
     m_config.setValue(QStringLiteral("OUTPUT_PAIR_CHOICE"), m_outputPairCombo->currentText());
+    if (m_uvcVideoCombo) {
+        const auto deviceName = [](QComboBox* combo) {
+            QString name = combo->currentText();
+            name.remove(QStringLiteral(" (not connected)"));
+            return combo->currentData().toString().isEmpty() ? QString() : name;
+        };
+        m_config.setValue(QStringLiteral("UVC_VIDEO_DEVICE"), m_uvcVideoCombo->currentData().toString());
+        m_config.setValue(QStringLiteral("UVC_VIDEO_DEVICE_NAME"), deviceName(m_uvcVideoCombo));
+        m_config.setValue(QStringLiteral("UVC_AUDIO_DEVICE"), m_uvcAudioCombo->currentData().toString());
+        m_config.setValue(QStringLiteral("UVC_AUDIO_DEVICE_NAME"), deviceName(m_uvcAudioCombo));
+        m_config.setValue(QStringLiteral("UVC_FORMAT_CHOICE"), m_uvcFormatCombo->currentText());
+        m_config.setValue(QStringLiteral("UVC_SIZE_CHOICE"), m_uvcSizeCombo->currentText());
+        m_config.setValue(QStringLiteral("UVC_FPS_CHOICE"), m_uvcRateCombo->currentText());
+        m_config.setValue(QStringLiteral("UVC_SCAN_CHOICE"), m_uvcScanCombo->currentText());
+        m_config.setValue(QStringLiteral("UVC_RECORD_CHOICE"), m_uvcRecordCombo->currentText());
+    }
     // the shell's own file playback reads FILEPLAY_AUTO_CHOICE: Auto = native
     m_config.setValue(QStringLiteral("FILEPLAY_AUTO_CHOICE"), m_outputStandardCombo->currentIndex() == 0 ? QStringLiteral("true") : QStringLiteral("false"));
     m_config.setValue(QStringLiteral("TEST_SIGNAL_OUTPUT_CHOICE"), m_testSignalOutputCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
@@ -2441,9 +2589,95 @@ void MainWindow::refreshDeckLinkDevices() {
     QString errorMessage;
     m_devices = DeckLinkDiscovery::enumerateDevices(&errorMessage);
     populateDeckLinkCombo(m_devices, m_config.value(QStringLiteral("DECKLINK_INPUT_CHOICE")));
-    if (!errorMessage.isEmpty() && m_devices.isEmpty()) {
+    if (!errorMessage.isEmpty() && m_devices.isEmpty()
+        && m_config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) != QStringLiteral("3")) {
         showError(errorMessage);
     }
+    if (m_uvcListed) {
+        refreshUvcDevices();
+    }
+    updateDerivedState();
+}
+
+// the system's capture devices into the UVC combos; the chosen ones stay
+// selected, and a saved device that is not connected stays listed (marked)
+void MainWindow::refreshUvcDevices() {
+    if (!m_uvcVideoCombo) {
+        return;
+    }
+    QList<Uvc::Device> video;
+    QList<Uvc::Device> audio;
+    QString errorMessage;
+    if (!BackendController::testMode() && !m_backend.listUvcDevices(&video, &audio, &errorMessage)) {
+        appendActivity(QStringLiteral("UVC devices: %1").arg(errorMessage));
+    }
+    m_uvcListed = true;
+    const QString videoId = m_config.value(QStringLiteral("UVC_VIDEO_DEVICE"));
+    const QString audioId = m_config.value(QStringLiteral("UVC_AUDIO_DEVICE"));
+    const auto fill = [](QComboBox* combo, const QList<Uvc::Device>& devices, const QString& chosen, const QString& chosenName, bool withNone) {
+        QSignalBlocker block(combo);
+        combo->clear();
+        if (withNone) {
+            combo->addItem(QStringLiteral("None (silent track)"), QString());
+        }
+        for (const Uvc::Device& device : devices) {
+            combo->addItem(device.name, device.id);
+        }
+        if (!chosen.isEmpty() && combo->findData(chosen) < 0) {
+            combo->addItem(QStringLiteral("%1 (not connected)").arg(chosenName.isEmpty() ? chosen : chosenName), chosen);
+        }
+        const int index = combo->findData(chosen);
+        combo->setCurrentIndex(index >= 0 ? index : 0);
+    };
+    fill(m_uvcVideoCombo, video, videoId, m_config.value(QStringLiteral("UVC_VIDEO_DEVICE_NAME")), false);
+    fill(m_uvcAudioCombo, audio, audioId, m_config.value(QStringLiteral("UVC_AUDIO_DEVICE_NAME")), true);
+    appendActivity(QStringLiteral("UVC devices (%1): %2 video, %3 audio").arg(Uvc::apiName(Uvc::currentApi())).arg(video.size()).arg(audio.size()));
+    m_uvcModesDevice.clear();
+    refreshUvcModes();
+    updateDerivedState();
+}
+
+// the modes the chosen video device lists
+void MainWindow::refreshUvcModes() {
+    const QString device = m_uvcVideoCombo ? m_uvcVideoCombo->currentData().toString() : QString();
+    if (device != m_uvcModesDevice) {
+        m_uvcModes = (device.isEmpty() || BackendController::testMode()) ? QList<Uvc::Mode>() : m_backend.listUvcModes(device);
+        m_uvcModesDevice = device;
+        if (!device.isEmpty()) {
+            appendActivity(QStringLiteral("UVC %1: %2 modes listed").arg(m_uvcVideoCombo->currentText()).arg(m_uvcModes.size()));
+        }
+    }
+    updateUvcModeChoices();
+}
+
+// format -> sizes -> rates, keeping each choice while the device offers it
+// (and the saved one even before the device is listed)
+void MainWindow::updateUvcModeChoices() {
+    const auto refill = [](QComboBox* combo, QStringList items, const QString& keep) {
+        // a saved choice stays only while the device's modes are unknown;
+        // one the device does not offer falls back to Auto
+        if (!keep.isEmpty() && !items.contains(keep) && items.size() <= 1) {
+            items << keep;
+        }
+        QSignalBlocker block(combo);
+        combo->clear();
+        combo->addItems(items);
+        combo->setCurrentIndex(qMax(0, combo->findText(keep)));
+    };
+    const auto current = [this](QComboBox* combo, const QString& key) {
+        return combo->count() > 1 || combo->currentText() != Uvc::kAuto ? combo->currentText()
+                                                                        : m_config.value(key, Uvc::kAuto);
+    };
+    const QString format = current(m_uvcFormatCombo, QStringLiteral("UVC_FORMAT_CHOICE"));
+    refill(m_uvcFormatCombo, Uvc::formatChoices(m_uvcModes), format);
+    // AVFoundation: a real size and rate once the device's modes are known
+    const bool autoOk = Uvc::autoAllowed(Uvc::currentApi(), m_uvcModes);
+    const QString size = current(m_uvcSizeCombo, QStringLiteral("UVC_SIZE_CHOICE"));
+    const QStringList sizes = Uvc::sizeChoices(m_uvcModes, m_uvcFormatCombo->currentText());
+    refill(m_uvcSizeCombo, autoOk ? sizes : Uvc::withoutAuto(sizes), size);
+    const QString rate = current(m_uvcRateCombo, QStringLiteral("UVC_FPS_CHOICE"));
+    const QStringList rates = Uvc::rateChoices(m_uvcModes, m_uvcFormatCombo->currentText(), m_uvcSizeCombo->currentText());
+    refill(m_uvcRateCombo, autoOk ? rates : Uvc::withoutAuto(rates), rate);
     updateDerivedState();
 }
 
@@ -3081,6 +3315,112 @@ QStringList MainWindow::runSelfTest() {
                                               "interlace=scan=tff:lowpass=linear,setfield=tff")
                   && crop.startsWith(QStringLiteral("scale=1920:1440,crop=1920:1080:0:180,setsar=1,")),
               QStringList{hdToSd, filmTo50, p59ToI50, palPass, pillar, crop}.join(QStringLiteral(" | ")));
+    }
+    // UVC: DirectShow / V4L2 / AVFoundation listings parse, the choices follow
+    // the device, and the capture input is built for each system
+    {
+        QList<Uvc::Device> dsVideo;
+        QList<Uvc::Device> dsAudio;
+        Uvc::parseDshowDevices(QStringLiteral("[in#0 @ 0x1] \"USB Video\" (video)\n"
+                                              "[in#0 @ 0x1]   Alternative name \"@device_pnp_\\\\?\\usb#vid_534d\"\n"
+                                              "[in#0 @ 0x1] \"Digital Audio Interface (USB Digital Audio)\" (audio)\n"
+                                              "[in#0 @ 0x1] \"Blackmagic WDM Capture\" (audio, video)\n"),
+                               &dsVideo, &dsAudio);
+        const QList<Uvc::Mode> dsModes = Uvc::parseDshowModes(QStringLiteral(
+            "[in#0 @ 0x1]   vcodec=mjpeg  min s=1920x1080 fps=5 max s=1920x1080 fps=60.0002\n"
+            "[in#0 @ 0x1]   pixel_format=yuyv422  min s=720x576 fps=25 max s=720x576 fps=25\n"
+            "[in#0 @ 0x1]   pixel_format=yuyv422  min s=1920x1080 fps=5 max s=1920x1080 fps=5\n"));
+        const QList<Uvc::Device> v4l2 = Uvc::parseSources(QStringLiteral("Auto-detected sources for v4l2:\n  /dev/video0 [USB Video: USB Video]\n"));
+        const QList<Uvc::Device> alsa = Uvc::parseSources(QStringLiteral("Auto-detected sources for alsa:\n* hw:CARD=MS2109,DEV=0 [MS2109, USB Audio]\n"));
+        const QList<Uvc::Mode> v4l2Modes = Uvc::parseV4l2Modes(QStringLiteral(
+            "[video4linux2,v4l2 @ 0x1] Raw       :     yuyv422 :           YUYV 4:2:2 : 720x576 1280x720\n"
+            "[video4linux2,v4l2 @ 0x1] Compressed:       mjpeg :          Motion-JPEG : 1920x1080 1280x720\n"));
+        QList<Uvc::Device> avVideo;
+        QList<Uvc::Device> avAudio;
+        Uvc::parseAvfDevices(QStringLiteral("[AVFoundation indev @ 0x1] AVFoundation video devices:\n"
+                                            "[AVFoundation indev @ 0x1] [0] USB Video\n"
+                                            "[AVFoundation indev @ 0x1] [1] Capture screen 0\n"
+                                            "[AVFoundation indev @ 0x1] AVFoundation audio devices:\n"
+                                            "[AVFoundation indev @ 0x1] [0] USB Digital Audio\n"),
+                             &avVideo, &avAudio);
+        const QList<Uvc::Mode> avModes = Uvc::parseAvfModes(QStringLiteral("[avfoundation @ 0x1]   1920x1080@[60.000000 60.000000]fps\n"
+                                                                           "[avfoundation @ 0x1]   720x480@[29.970030 29.970030]fps\n"));
+        const QStringList rates = Uvc::rateChoices(dsModes, QStringLiteral("mjpeg"), QStringLiteral("1920x1080"));
+        const QStringList avFormats = Uvc::parseAvfPixelFormats(QStringLiteral(
+            "[avfoundation @ 0x1] Selected pixel format (yuv420p10le) is not supported by the input device.\n"
+            "[avfoundation @ 0x1] Supported pixel formats:\n"
+            "[avfoundation @ 0x1]   uyvy422\n"
+            "[avfoundation @ 0x1]   yuyv422\n"
+            "[avfoundation @ 0x1] Overriding selected pixel format to use uyvy422 instead.\n"));
+        const QList<Uvc::Device> alsaAll = Uvc::parseSources(QStringLiteral(
+            "Auto-detected sources for alsa:\n  default [Default ALSA Output]\n  front:CARD=MS2109,DEV=0 [MS2109, Front output]\n"
+            "  hw:CARD=MS2109,DEV=0 [MS2109, USB Audio]\n  plughw:CARD=MS2109,DEV=0 [MS2109, USB Audio]\n  dmix:CARD=MS2109,DEV=0 [MS2109]\n"));
+        const QList<Uvc::Device> alsaKept = Uvc::captureAlsaDevices(alsaAll);
+        const bool platformOk = avFormats == QStringList{QStringLiteral("uyvy422"), QStringLiteral("yuyv422")}
+                                && alsaAll.size() == 5 && alsaKept.size() == 3
+                                && !Uvc::autoAllowed(Uvc::Api::AvFoundation, avModes) && Uvc::autoAllowed(Uvc::Api::DShow, dsModes)
+                                && Uvc::withoutAuto(Uvc::sizeChoices(avModes, Uvc::kAuto)).first() == QStringLiteral("1920x1080");
+        Uvc::Settings ds;
+        ds.videoDevice = QStringLiteral("USB Video");
+        ds.audioDevice = QStringLiteral("Digital Audio Interface (USB Digital Audio)");
+        ds.format = QStringLiteral("mjpeg");
+        ds.size = QStringLiteral("1920x1080");
+        ds.rate = QStringLiteral("59.94");
+        int dsAudioInput = -2;
+        const QString dsArgs = Uvc::inputArguments(Uvc::Api::DShow, ds, &dsAudioInput).join(QLatin1Char(' '));
+        Uvc::Settings lx;
+        lx.videoDevice = QStringLiteral("/dev/video0");
+        lx.audioDevice = QStringLiteral("hw:CARD=MS2109,DEV=0");
+        lx.format = QStringLiteral("yuyv422");
+        int lxAudioInput = -2;
+        const QString lxArgs = Uvc::inputArguments(Uvc::Api::V4l2, lx, &lxAudioInput).join(QLatin1Char(' '));
+        Uvc::Settings mac;
+        mac.videoDevice = QStringLiteral("USB Video");
+        int macAudioInput = -2;
+        const QString macArgs = Uvc::inputArguments(Uvc::Api::AvFoundation, mac, &macAudioInput).join(QLatin1Char(' '));
+        const bool listsOk = dsVideo.size() == 2 && dsAudio.size() == 2 && dsVideo.at(1).id == QStringLiteral("Blackmagic WDM Capture")
+                             && dsModes.size() == 3 && v4l2.size() == 1 && v4l2.first().id == QStringLiteral("/dev/video0")
+                             && alsa.size() == 1 && alsa.first().id == QStringLiteral("hw:CARD=MS2109,DEV=0")
+                             && v4l2Modes.size() == 4 && avVideo.size() == 1 && avAudio.size() == 1 && avModes.size() == 2;
+        const bool choicesOk = Uvc::formatChoices(dsModes) == QStringList{Uvc::kAuto, QStringLiteral("mjpeg"), QStringLiteral("yuyv422")}
+                               && Uvc::sizeChoices(dsModes, QStringLiteral("yuyv422")) == QStringList{Uvc::kAuto, QStringLiteral("1920x1080"), QStringLiteral("720x576")}
+                               && rates.contains(QStringLiteral("59.94")) && rates.contains(QStringLiteral("25"))
+                               && Uvc::rateChoices(dsModes, QStringLiteral("yuyv422"), QStringLiteral("720x576")) == QStringList{Uvc::kAuto, QStringLiteral("25")};
+        const bool argsOk = dsArgs == QStringLiteral("-f dshow -rtbufsize 1024M -thread_queue_size 1024 -vcodec mjpeg -video_size 1920x1080 "
+                                                     "-framerate 60000/1001 -i video=USB Video:audio=Digital Audio Interface (USB Digital Audio)")
+                            && dsAudioInput == 0
+                            && lxArgs == QStringLiteral("-f v4l2 -thread_queue_size 1024 -input_format yuyv422 -i /dev/video0 "
+                                                        "-f alsa -thread_queue_size 1024 -i hw:CARD=MS2109,DEV=0")
+                            && lxAudioInput == 1
+                            && macArgs == QStringLiteral("-f avfoundation -thread_queue_size 1024 -i USB Video:none") && macAudioInput == -1;
+        // the real listing on this system (a runner may have no device: the
+        // check is that ffmpeg's listing runs and parses, not a count)
+        QList<Uvc::Device> sysVideo;
+        QList<Uvc::Device> sysAudio;
+        QString listError;
+        const bool listed = m_backend.listUvcDevices(&sysVideo, &sysAudio, &listError);
+        QStringList sysNames;
+        for (const Uvc::Device& device : sysVideo) {
+            sysNames << device.name;
+        }
+        // the bundled ffmpeg has this system's capture input (dshow / v4l2 /
+        // avfoundation); ALSA audio on Linux is reported
+        const QString devices = m_backend.ffmpegDeviceList();
+        const QString inputName = Uvc::currentApi() == Uvc::Api::DShow ? QStringLiteral("dshow")
+                                  : Uvc::currentApi() == Uvc::Api::AvFoundation ? QStringLiteral("avfoundation")
+                                                                                 : QStringLiteral("v4l2");
+        const QRegularExpression inputLine(QStringLiteral("^\\s*D\\S*\\s+%1\\s").arg(inputName), QRegularExpression::MultilineOption);
+        const bool hasAlsa = devices.contains(QRegularExpression(QStringLiteral("^\\s*D\\S*\\s+alsa\\s"), QRegularExpression::MultilineOption));
+        check(QStringLiteral("ffmpeg has the %1 capture input for UVC devices").arg(inputName), inputLine.match(devices).hasMatch(),
+              Uvc::currentApi() == Uvc::Api::V4l2 ? QStringLiteral("alsa audio: %1").arg(hasAlsa ? QStringLiteral("yes") : QStringLiteral("NO - only silent tracks"))
+                                                   : QString());
+        check(QStringLiteral("UVC devices listed through %1").arg(Uvc::apiName(Uvc::currentApi())), listed,
+              listed ? QStringLiteral("%1 video (%2), %3 audio").arg(sysVideo.size()).arg(sysNames.join(QStringLiteral(", "))).arg(sysAudio.size())
+                     : listError);
+        check(QStringLiteral("UVC input: DirectShow / V4L2 / AVFoundation listings, mode choices and capture arguments"),
+              listsOk && choicesOk && argsOk && platformOk,
+              QStringLiteral("lists=%1 choices=%2 args=%3 platform=%4 | %5 | %6 | %7")
+                  .arg(int(listsOk)).arg(int(choicesOk)).arg(int(argsOk)).arg(int(platformOk)).arg(dsArgs, lxArgs, macArgs));
     }
     // PAL widescreen signalling reader (aspect auto-detection)
     {

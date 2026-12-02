@@ -297,7 +297,9 @@ cat > "$CONTENTS/Info.plist" << EOF
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSCameraUsageDescription</key>
-    <string>vrecord needs camera access to capture video from DeckLink devices.</string>
+    <string>vrecord captures video from DeckLink cards and from UVC / USB capture devices.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>vrecord records the audio of UVC / USB capture devices and audio inputs.</string>
 </dict>
 </plist>
 EOF

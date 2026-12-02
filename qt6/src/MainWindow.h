@@ -46,6 +46,10 @@ protected:
 
 private slots:
     void refreshDeckLinkDevices();
+    // UVC tab: the system's capture devices, and the chosen device's modes
+    void refreshUvcDevices();
+    void refreshUvcModes();
+    void updateUvcModeChoices();
     void saveConfig();
     void startRecord();
     void startPassthrough();
@@ -156,6 +160,17 @@ private:
     QComboBox* m_audioModeCodecCombo = nullptr;
     QComboBox* m_audioChannelsCombo = nullptr;
     QComboBox* m_audioSampleRateCombo = nullptr;
+    // UVC input (DEVICE_INPUT_CHOICE 3)
+    QComboBox* m_uvcVideoCombo = nullptr;     // text: name, data: what the API opens
+    QComboBox* m_uvcAudioCombo = nullptr;     // first item: none (data empty)
+    QComboBox* m_uvcFormatCombo = nullptr;
+    QComboBox* m_uvcSizeCombo = nullptr;
+    QComboBox* m_uvcRateCombo = nullptr;
+    QComboBox* m_uvcScanCombo = nullptr;
+    QComboBox* m_uvcRecordCombo = nullptr;
+    QList<Uvc::Mode> m_uvcModes;
+    QString m_uvcModesDevice;                 // the device m_uvcModes belong to
+    bool m_uvcListed = false;                 // devices enumerated once
     QComboBox* m_waveformScaleCombo = nullptr;
     QComboBox* m_signalViewCombo = nullptr;
     QComboBox* m_signalIntCombo = nullptr;
