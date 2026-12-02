@@ -27,10 +27,6 @@ cp ../vplay "$APPDIR/usr/bin/" 2>/dev/null || true
 chmod 755 "$APPDIR/usr/bin/"*
 cp -r ../Resources/* "$APPDIR/usr/share/vrecord/Resources/"
 
-# --- runtime tools + their libraries, relocated so they run without brew
-#     (system loader, $ORIGIN search paths; see linux-bundle-tools.sh) ---
-bash "$RELEASE_DIR/linux-bundle-tools.sh" "$APPDIR/usr"
-
 # --- desktop entry and icon ---
 cp ../Resources/vrecord-icon.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/vrecord.svg"
 # linuxdeploy prefers a raster icon; convert the SVG when rsvg-convert is
@@ -81,7 +77,15 @@ export ARCH=x86_64
 export APPIMAGE_EXTRACT_AND_RUN=1
 /tmp/linuxdeploy --appdir "$APPDIR" \
     --desktop-file "$APPDIR/usr/share/applications/vrecord.desktop" \
-    --icon-file "$ICON_FILE" \
-    --output appimage
+    --icon-file "$ICON_FILE"
+
+# --- runtime tools + their libraries, relocated so they run without brew
+#     (see linux-bundle-tools.sh); after linuxdeploy, which would otherwise
+#     rewrite their search paths ---
+bash "$RELEASE_DIR/linux-bundle-tools.sh" "$APPDIR/usr"
+
+curl -fL https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage -o /tmp/appimagetool
+chmod +x /tmp/appimagetool
+/tmp/appimagetool --no-appstream "$APPDIR" "$OUTPUT"
 
 echo "Built: $OUTPUT"

@@ -39,7 +39,10 @@ jobs:
             git mkvtoolnix gnuplot-nox xmlstarlet mpv mediaconch \
             libiec61883-dev libraw1394-dev libavc1394-dev libavc1394-tools \
             binutils file desktop-file-utils librsvg2-bin zlib1g-dev pkg-config \
-            cmake ninja-build libgl-dev patchelf libxcb-cursor0 libopengl0
+            cmake ninja-build libgl-dev patchelf libopengl0 libegl1 \
+            libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
+            libxcb-xfixes0 libxcb-xkb1 libwayland-cursor0 libwayland-egl1
           # homebrew-on-linux for ffmpeg-ma (mediaarea tap) and a VENDORED
           # GUI stack. Two annotations were seen here:
           # 1. 'gtk+ has been deprecated ... disabled 2027-08-28' - FIXED by
@@ -131,15 +134,19 @@ jobs:
 
       - name: Build and self-test the Qt6 frontend
         run: |
-          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           # the SDK headers: the decklinksdk formula installed above, else the mirror
-          SDK="$(brew --prefix decklinksdk 2>/dev/null)/include"
+          SDK="$(/home/linuxbrew/.linuxbrew/bin/brew --prefix decklinksdk 2>/dev/null)/include"
+          # build WITHOUT brew: its libraries need brew's glibc 2.39, and CMake
+          # searches <PATH entry>/../lib (brew's libEGL / glib got linked)
+          PATH="$(echo "$PATH" | tr ':' '\n' | grep -v linuxbrew | paste -sd: -)"
           if [ ! -f "$SDK/DeckLinkAPI.h" ] ; then
             git clone --depth 1 https://github.com/MediaArea/decklink-sdk-headers.git Release/decklink-sdk-headers
             SDK="$PWD/Release/decklink-sdk-headers/DeckLinkSDK/Linux/include"
           fi
-          cmake -S qt6 -B qt6/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DDECKLINK_INCLUDE_DIR="$SDK"
+          cmake -S qt6 -B qt6/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DCMAKE_IGNORE_PREFIX_PATH=/home/linuxbrew/.linuxbrew -DDECKLINK_INCLUDE_DIR="$SDK"
           cmake --build qt6/build
+          # the tools for the self-test: brew's bin last, after the system's
+          export PATH="$PATH:/home/linuxbrew/.linuxbrew/bin"
           # the GUI's own checks, offscreen, against this checkout as the package
           # (the card checks SKIP: no DeckLink on a runner)
           export QT_QPA_PLATFORM=offscreen VRECORD_SELFTEST_ALLOW_NO_HARDWARE=1 VRECORD_PACKAGE_ROOT="$PWD"
@@ -170,7 +177,9 @@ jobs:
         id: qt6pkg
         if: always() && steps.deb.outcome == 'success'
         run: |
-          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          # brew's bin LAST: the tools are found there, but ldd, patchelf and
+          # the compilers stay the system's (brew's glibc brings its own ldd)
+          PATH="$(echo "$PATH" | tr ':' '\n' | grep -v linuxbrew | paste -sd: -):/home/linuxbrew/.linuxbrew/bin"
           QMAKE="$QT_ROOT_DIR/bin/qmake" ./Release/build-qt6-linux.sh
 
       - name: Test the Qt6 packages (no capture hardware)

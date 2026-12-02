@@ -14,7 +14,10 @@ DEPS="$(
     find "$ROOT" -type f \( -perm -u+x -o -name '*.so*' \) -print0 |
     while IFS= read -r -d '' F; do
         [ "$(head -c 4 "$F" | od -An -c | tr -d ' ')" = '177ELF' ] || continue
-        ldd "$F" 2> /dev/null | awk '/=> \// { print $3 }' || true
+        # brew's tools run on the glibc bundled with them (see
+        # linux-bundle-tools.sh): the system's ldd cannot list them
+        case "$F" in */lib/vrecord/brew/*) continue ;; esac
+        /usr/bin/ldd "$F" 2> /dev/null | awk '/=> \// { print $3 }' || true
     done | { grep -v "^$ROOT/" || true; } | sort -u |
     while read -r LIB; do
         dpkg -S "$LIB" 2> /dev/null || dpkg -S "$(readlink -f "$LIB")" 2> /dev/null ||
