@@ -3180,7 +3180,8 @@ QStringList MainWindow::runSelfTest() {
     check(QStringLiteral("Audio Check action runs the backend with -a"),
           BackendController::capturedAnyContaining(QStringLiteral(" -a ")));
 
-    const QString tempPlayFile = QDir(m_backend.packageRoot()).filePath(QStringLiteral("selftest-play.mkv"));
+    // the temp folder: the package root is read-only in a mounted AppImage
+    const QString tempPlayFile = QDir::temp().filePath(QStringLiteral("selftest-play.mkv"));
     {
         QFile placeholder(tempPlayFile);
         placeholder.open(QIODevice::WriteOnly | QIODevice::Truncate);
