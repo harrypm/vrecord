@@ -67,11 +67,11 @@ for BIN in ffmpeg-ma ffplay-ma ffprobe-ma gtkdialog mpv mediaconch mediainfo \
     fi
     # -L: brew's bin/ holds symlinks into the Cellar
     if [ "$OWN_GLIBC" = 1 ] && is_elf "$BINPATH" && [[ "$(interp_of "$(readlink -f "$BINPATH")")" == *linuxbrew* ]]; then
-        cp -L "$BINPATH" "$BREW_DIR/bin/$BIN"
+        cp -L --remove-destination "$BINPATH" "$BREW_DIR/bin/$BIN"
         chmod 755 "$BREW_DIR/bin/$BIN"
         BREW_TOOLS+=("$BIN")
     else
-        cp -L "$BINPATH" "$BIN_DIR/$BIN"
+        cp -L --remove-destination "$BINPATH" "$BIN_DIR/$BIN"
         chmod 755 "$BIN_DIR/$BIN"
     fi
 done
@@ -148,10 +148,13 @@ if [ "$OWN_GLIBC" = 1 ] && [ "${#BREW_TOOLS[@]}" -gt 0 ]; then
             done
         done
     done
+    # (brew's files are read-only: the copies are made writable for
+    # patchelf / strip / dpkg-deb)
     for G in "$GLIBC_LIB"/*.so*; do
-        [ -f "$G" ] && cp -L "$G" "$BREW_DIR/glibc/"
+        [ -f "$G" ] && cp -L --remove-destination "$G" "$BREW_DIR/glibc/"
     done
-    cp -L "$BREW_LD" "$BREW_DIR/glibc/$LOADER_NAME"
+    [ -f "$BREW_DIR/glibc/$LOADER_NAME" ] || cp -L "$BREW_LD" "$BREW_DIR/glibc/$LOADER_NAME"
+    chmod -R u+w,go+r "$BREW_DIR/glibc"
     chmod 755 "$BREW_DIR/glibc/$LOADER_NAME"
 
     # the wrappers PATH finds: the tool under the bundled loader. Its
