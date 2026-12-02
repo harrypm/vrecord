@@ -48,6 +48,35 @@ QString lockedPatternSize(const QString& pattern) {
     return {};
 }
 
+// SMPTE EG 1-style split-field bars at 75% or 100% (as the shell backend
+// draws them; ffmpeg's smptebars is 75% only): the seven bars over the top
+// 2/3, the reverse castellation row on the next 1/12, then -I / white / +Q /
+// black with the 3.5-7.5-11.5 IRE PLUGE trio on the bottom 1/4
+bool isSmpteSdPattern(const QString& pattern) {
+    return pattern.startsWith(QStringLiteral("SMPTE SD Bars")) || pattern.startsWith(QStringLiteral("SMPTE Bars ("));
+}
+
+QString smpteSdBarsFilter(const QString& pattern) {
+    const QString l = pattern.contains(QStringLiteral("100%")) ? QStringLiteral("FF") : QStringLiteral("BF");
+    const QString o = QStringLiteral("00");
+    const QStringList bars{l + l + l, l + l + o, o + l + l, o + l + o, l + o + l, l + o + o, o + o + l};
+    QStringList boxes;
+    for (int i = 0; i < bars.size(); ++i) {
+        boxes << QStringLiteral("drawbox=x=iw*%1/7:w=iw*1/7:h=ih*2/3:color=0x%2:thickness=fill").arg(i).arg(bars.at(i));
+    }
+    const QStringList castellation{o + o + l, l + o + l, o + l + l, l + l + l};   // under bars 0, 2, 4, 6
+    for (int i = 0; i < castellation.size(); ++i) {
+        boxes << QStringLiteral("drawbox=x=iw*%1/7:w=iw*1/7:y=ih*2/3:h=ih*1/12:color=0x%2:thickness=fill").arg(2 * i).arg(castellation.at(i));
+    }
+    boxes << QStringLiteral("drawbox=x=0:w=iw*1/7:y=ih*3/4:h=ih*1/4:color=0x00214D:thickness=fill")
+          << QStringLiteral("drawbox=x=iw*1/7:w=iw*1/7:y=ih*3/4:h=ih*1/4:color=0xFFFFFF:thickness=fill")
+          << QStringLiteral("drawbox=x=iw*2/7:w=iw*1/7:y=ih*3/4:h=ih*1/4:color=0x32006A:thickness=fill")
+          << QStringLiteral("drawbox=x=iw*12/21:w=iw*1/21:y=ih*3/4:h=ih*1/4:color=0x090909:thickness=fill")
+          << QStringLiteral("drawbox=x=iw*13/21:w=iw*1/21:y=ih*3/4:h=ih*1/4:color=0x131313:thickness=fill")
+          << QStringLiteral("drawbox=x=iw*14/21:w=iw*1/21:y=ih*3/4:h=ih*1/4:color=0x1D1D1D:thickness=fill");
+    return boxes.join(QLatin1Char(','));
+}
+
 // EBU Tech 3243 full-field bars (as the shell backend draws them): seven
 // equal stripes, white yellow cyan green magenta red blue, at 75% or 100%
 // amplitude, drawn on black at the target raster
@@ -72,7 +101,7 @@ QString testVideoSourceForPattern(const QString& pattern, const VideoMode& mode)
     // pattern's locked raster when the card can play it)
     const QString size = mode.size();
     const QString rate = mode.rate();
-    if (isEbuPattern(pattern) || pattern.contains(QStringLiteral("black"), Qt::CaseInsensitive)) {
+    if (isEbuPattern(pattern) || isSmpteSdPattern(pattern) || pattern.contains(QStringLiteral("black"), Qt::CaseInsensitive)) {
         return QStringLiteral("color=c=black:size=%1:rate=%2").arg(size, rate);
     }
     if (pattern.contains(QStringLiteral("white"), Qt::CaseInsensitive)) {
@@ -103,6 +132,8 @@ QStringList videoFilterChainForPattern(const QString& pattern, const VideoMode& 
     const bool patternLocked = !lockedPatternSize(pattern).isEmpty();
     if (isEbuPattern(pattern)) {
         filters << ebuBarsFilter(pattern);
+    } else if (isSmpteSdPattern(pattern)) {
+        filters << smpteSdBarsFilter(pattern);
     }
     if (!patternLocked && !mode.fieldOrder.isEmpty()) {
         filters << QStringLiteral("setfield=%1").arg(mode.fieldOrder);
