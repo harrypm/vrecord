@@ -735,6 +735,9 @@ QString MainWindow::dropPathFor(QObject* watched, const QMimeData* mime) const {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == m_barLabel && m_barLabel && event->type() == QEvent::Resize) {
+        updateBarLabel();
+    }
     if (watched == m_timecodeEdit && m_timecodeEdit) {
         if (event->type() == QEvent::Wheel) {
             auto* wheel = static_cast<QWheelEvent*>(event);
@@ -1627,16 +1630,14 @@ void MainWindow::buildUi() {
     settingsGrid->addWidget(recordEventBox, 1, 0, 1, 2);
     settingsGrid->addWidget(namingBox, 1, 2);
 
-    auto* outputNameBox = new QGroupBox(QStringLiteral("Output Filename"), central);
-    auto* outputNameLayout = new QVBoxLayout(outputNameBox);
-    compact(outputNameLayout);
-    auto* outputNameLabel = new QLabel(outputNameBox);
-    outputNameLayout->addWidget(outputNameLabel);
-
-    auto* inputModeBox = new QGroupBox(QStringLiteral("Input Mode"), central);
+    // input mode: radio buttons in the bottom bar, beside Save Settings
+    auto* inputModeBox = new QWidget(central);
     auto* inputModeLayout = new QHBoxLayout(inputModeBox);
-    compact(inputModeLayout);
-    inputModeLayout->setSpacing(16);
+    inputModeLayout->setContentsMargins(12, 0, 0, 0);
+    inputModeLayout->setSpacing(12);
+    auto* inputModeLabel = new QLabel(QStringLiteral("Input Mode"), inputModeBox);
+    inputModeLabel->setToolTip(QStringLiteral("What Record / Passthrough capture: DeckLink video, DV (FireWire) or audio only"));
+    inputModeLayout->addWidget(inputModeLabel);
     for (const auto& entry : QMap<QString, QString>{{QStringLiteral("0"), QStringLiteral("DeckLink")},
                                                     {QStringLiteral("1"), QStringLiteral("DV")},
                                                     {QStringLiteral("2"), QStringLiteral("Audio")}}.asKeyValueRange()) {
@@ -1644,7 +1645,6 @@ void MainWindow::buildUi() {
         m_inputChoiceRadios.insert(entry.first, radio);
         inputModeLayout->addWidget(radio);
     }
-    inputModeLayout->addStretch();
 
     auto* actionBar = new QHBoxLayout();
     auto* refreshDevicesButton = new QPushButton(styleIcon(QStyle::SP_BrowserReload), QStringLiteral("Refresh Devices"), central);
@@ -1662,29 +1662,27 @@ void MainWindow::buildUi() {
 
     actionBar->addWidget(refreshDevicesButton);
     actionBar->addWidget(saveButton);
-    // status messages show in the bar's free middle instead of a separate
-    // status bar strip under the buttons (statusBar() stays the message
+    actionBar->addWidget(inputModeBox);
+    // the bar's free middle: the recording's output file, and status
+    // messages in its place while they show (statusBar() stays the message
     // source; it is hidden, see below)
-    auto* statusLabel = new QLabel(central);
-    statusLabel->setAlignment(Qt::AlignCenter);
-    statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    {
-        QPalette dim = statusLabel->palette();
-        dim.setColor(QPalette::WindowText, dim.color(QPalette::PlaceholderText));
-        statusLabel->setPalette(dim);
-    }
-    connect(statusBar(), &QStatusBar::messageChanged, statusLabel, [statusLabel](const QString& message) {
-        statusLabel->setText(message);
-        statusLabel->setToolTip(message);
+    m_barLabel = new QLabel(central);
+    m_barLabel->setAlignment(Qt::AlignCenter);
+    m_barLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_barLabel->setMinimumWidth(80);
+    m_barLabel->installEventFilter(this);   // re-elide on resize
+    connect(statusBar(), &QStatusBar::messageChanged, this, [this](const QString& message) {
+        m_barStatus = message;
+        updateBarLabel();
     });
-    actionBar->addWidget(statusLabel, 1);
+    actionBar->addSpacing(12);
+    actionBar->addWidget(m_barLabel, 1);
+    actionBar->addSpacing(12);
     actionBar->addWidget(recordButton);
     actionBar->addWidget(passthroughButton);
     actionBar->addWidget(audioButton);
     actionBar->addWidget(fileOutputButton);
     actionBar->addWidget(stopOutputButton);
-    settingsGrid->addWidget(inputModeBox, 2, 0);
-    settingsGrid->addWidget(outputNameBox, 2, 1, 1, 2);
     root->addLayout(settingsGrid);
     root->addLayout(actionBar);
     // buttons sit at the bottom edge: small bottom margin, no status strip
@@ -1786,40 +1784,40 @@ void MainWindow::buildUi() {
     for (auto* radio : m_inputChoiceRadios) {
         connect(radio, &QRadioButton::toggled, this, updateSlots);
     }
-    connect(m_idEdit, &QLineEdit::textChanged, this, [outputNameLabel, this] {
+    connect(m_idEdit, &QLineEdit::textChanged, this, [this] {
         if (m_populating) {
             return;
         }
         syncConfigFromUi();
-        outputNameLabel->setText(m_config.outputFilename());
+        updateRecordTarget();
     });
-    connect(m_prefixEdit, &QLineEdit::textChanged, this, [outputNameLabel, this] {
+    connect(m_prefixEdit, &QLineEdit::textChanged, this, [this] {
         if (m_populating) {
             return;
         }
         syncConfigFromUi();
-        outputNameLabel->setText(m_config.outputFilename());
+        updateRecordTarget();
     });
-    connect(m_suffixEdit, &QLineEdit::textChanged, this, [outputNameLabel, this] {
+    connect(m_suffixEdit, &QLineEdit::textChanged, this, [this] {
         if (m_populating) {
             return;
         }
         syncConfigFromUi();
-        outputNameLabel->setText(m_config.outputFilename());
+        updateRecordTarget();
     });
-    connect(m_enableSuffixCheck, &QCheckBox::toggled, this, [outputNameLabel, this] {
+    connect(m_enableSuffixCheck, &QCheckBox::toggled, this, [this] {
         if (m_populating) {
             return;
         }
         syncConfigFromUi();
-        outputNameLabel->setText(m_config.outputFilename());
+        updateRecordTarget();
     });
-    connect(m_dirEdit, &QLineEdit::textChanged, this, [outputNameLabel, this] {
+    connect(m_dirEdit, &QLineEdit::textChanged, this, [this] {
         if (m_populating) {
             return;
         }
         syncConfigFromUi();
-        outputNameLabel->setText(m_config.outputFilename());
+        updateRecordTarget();
     });
 
     connect(refreshDevicesButton, &QPushButton::clicked, this, &MainWindow::refreshDeckLinkDevices);
@@ -2022,16 +2020,56 @@ void MainWindow::buildUi() {
     });
     connect(m_feedTimer, &QTimer::timeout, this, &MainWindow::refreshFeeds);
     m_feedTimer->start();
-    m_outputNameLabel = outputNameLabel;
+}
+
+// the recording's file (the former Output Filename box): on the Record
+// button's tooltip
+void MainWindow::updateRecordTarget() {
+    if (m_recordButton) {
+        const QString file = m_config.outputFilename();
+        m_recordButton->setToolTip(file.isEmpty() ? QStringLiteral("Record (enter a Name of Recording first)")
+                                                  : QStringLiteral("Records to %1").arg(QDir::toNativeSeparators(file)));
+    }
+    updateBarLabel();
+}
+
+// the bottom bar's middle: a status message while one shows (dimmed), the
+// output file otherwise; shortened in the middle to the space there is
+void MainWindow::updateBarLabel() {
+    if (!m_barLabel) {
+        return;
+    }
+    const bool status = !m_barStatus.isEmpty();
+    const QString file = QDir::toNativeSeparators(m_config.outputFilename());
+    const QString full = status ? m_barStatus
+                       : file.isEmpty() ? QStringLiteral("Output file: enter a Name of Recording")
+                                        : QStringLiteral("Output file: %1").arg(file);
+    QPalette palette = m_barLabel->palette();
+    palette.setColor(QPalette::WindowText, QApplication::palette().color(status ? QPalette::PlaceholderText : QPalette::WindowText));
+    m_barLabel->setPalette(palette);
+    const QFontMetrics metrics = m_barLabel->fontMetrics();
+    const int room = qMax(0, m_barLabel->width() - 4);
+    QString shown = full;
+    if (!status && !file.isEmpty() && metrics.horizontalAdvance(full) > room) {
+        // tight: the path alone, its folders shortened so the file name stays whole
+        const QString name = QFileInfo(file).fileName();
+        const QString folder = file.left(file.size() - name.size());
+        const int folderRoom = room - metrics.horizontalAdvance(name);
+        shown = folderRoom > metrics.horizontalAdvance(QStringLiteral("C:\\...\\"))
+            ? metrics.elidedText(folder, Qt::ElideMiddle, folderRoom) + name
+            : metrics.elidedText(name, Qt::ElideMiddle, room);
+    } else {
+        shown = metrics.elidedText(full, Qt::ElideMiddle, room);
+    }
+    m_barLabel->setText(shown);
+    m_barLabel->setToolTip(full);
 }
 
 void MainWindow::populateFromConfig() {
     m_populating = true;
     const auto done = qScopeGuard([this] {
         m_populating = false;
-        if (m_outputNameLabel) {
-            m_outputNameLabel->setText(m_config.outputFilename());
-        }
+        updateRecordTarget();
     });
     m_idEdit->setText(m_config.value(QStringLiteral("ID")));
     m_dirEdit->setText(m_config.value(QStringLiteral("DIR")));
@@ -3349,6 +3387,7 @@ void MainWindow::applySelectedTheme() {
         } else {
             app->setPalette(stockDarkPalette());
         }
+        updateBarLabel();   // its own text colour follows the new palette
 
         app->setStyleSheet(QStringLiteral(
             "QLineEdit, QTextEdit, QPlainTextEdit {"

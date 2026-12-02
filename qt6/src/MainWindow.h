@@ -71,6 +71,8 @@ private:
     void refreshComponents();
     void showComponents(const QVector<ComponentStatus>& components);
     void populateFromConfig();
+    void updateRecordTarget();
+    void updateBarLabel();
     // codec / container / channel combinations the shell cannot record
     void applyAudioConstraints();
     // HD and larger are 16:9 pictures: the aspect follows unless enforced
@@ -246,10 +248,11 @@ private:
     VideoView* m_outputView = nullptr;
     QPlainTextEdit* m_activityText = nullptr;
     QPushButton* m_recordButton = nullptr;
+    QLabel* m_barLabel = nullptr;     // bottom bar: output file / status message
+    QString m_barStatus;
     QLabel* m_positionLabel = nullptr;
     QFrame* m_counterPanel = nullptr;
     QLineEdit* m_timecodeEdit = nullptr;
-    QLabel* m_outputNameLabel = nullptr;
     QSlider* m_seekSlider = nullptr;
     QPushButton* m_playPauseButton = nullptr;
     QPushButton* m_previewToggleButton = nullptr;
