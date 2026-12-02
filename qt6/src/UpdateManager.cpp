@@ -179,6 +179,12 @@ bool UpdateManager::parseRelease(const QByteArray& json, bool portable, UpdateIn
         }
     } else {
         release = document.object();   // one release (a test feed, or an older API)
+        // a GTK release is never this copy's update, wherever it came from
+        if (release.value(QStringLiteral("tag_name")).toString().endsWith(QStringLiteral("-gtk"), Qt::CaseInsensitive)) {
+            *message = QStringLiteral("Release %1 is a GTK release - the Qt6 app only takes Qt6 releases.")
+                           .arg(release.value(QStringLiteral("tag_name")).toString());
+            return false;
+        }
     }
     if (release.value(QStringLiteral("draft")).toBool() || release.value(QStringLiteral("prerelease")).toBool()) {
         *message = QStringLiteral("The latest release is not published yet.");

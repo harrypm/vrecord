@@ -294,6 +294,9 @@ jobs:
           fi
           KIND=(--draft)
           [ "$PRERELEASE" = "true" ] && KIND=(--prerelease)
+          # GitHub's "Latest" release is the Qt6 line's (releases/latest is
+          # what pre-1.0 Qt6 copies ask for): a GTK release never takes it
+          [ "$FLAVOUR" = gtk ] && KIND+=(--latest=false)
           # (a published release already exists: only its notes and files are set)
           if gh release view "$RELEASE_TAG" --repo "$REPO" > /dev/null 2>&1; then
             echo "release ${RELEASE_TAG} already exists"
@@ -303,6 +306,13 @@ jobs:
               --title "$TITLE" "${KIND[@]}" "${NOTE_ARGS[@]}"
           fi
           gh release upload "$RELEASE_TAG" release/* --repo "$REPO" --clobber
+          # publishing a release by hand makes it "Latest" on GitHub, a GTK
+          # one too: hand it back to the newest published Qt6 release
+          LATEST_QT6="$(gh release list --repo "$REPO" --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' | grep -E '^v[0-9]{1,3}\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+          if [ -n "$LATEST_QT6" ]; then
+            gh release edit "$LATEST_QT6" --repo "$REPO" --latest
+            echo "Latest release: ${LATEST_QT6} (Qt6)"
+          fi
 
       - name: Summary
         shell: bash
