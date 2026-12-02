@@ -87,7 +87,7 @@ QStringList videoFilterChainForPattern(const QString& pattern, const VideoMode& 
     }
     if (pattern.contains(QStringLiteral("UHD"), Qt::CaseInsensitive) || pattern.contains(QStringLiteral("BT.2020"), Qt::CaseInsensitive)
         || pattern.contains(QStringLiteral("BT.2111"), Qt::CaseInsensitive)) {
-        filters << QStringLiteral("scale=out_color_matrix=bt2020nc");
+        filters << QStringLiteral("scale=out_color_matrix=bt2020");
     } else if (pattern.contains(QStringLiteral("HD"), Qt::CaseInsensitive) || pattern.contains(QStringLiteral("1080p"), Qt::CaseInsensitive)) {
         filters << QStringLiteral("scale=out_color_matrix=bt709");
     }
