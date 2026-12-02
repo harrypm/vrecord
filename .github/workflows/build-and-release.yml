@@ -7,7 +7,7 @@ name: Build and Release
 #                         and macOS, then creates the release with
 #                           vrecord-qt6_<x.y.z>_windows_x86_64_setup.exe
 #                           vrecord-qt6_<x.y.z>_windows_x86_64_portable.zip
-#                           vrecord-qt6_<x.y.z>_linux_amd64.deb (needs the GTK vrecord .deb)
+#                           vrecord-qt6_<x.y.z>_linux_amd64.deb / _linux_x86_64.AppImage (self-contained)
 #                           vrecord-qt6_<x.y.z>_macos_<x86_64|arm64>.app.zip
 #                           + screenshots of the Qt6 tabs
 #
@@ -228,6 +228,7 @@ jobs:
             need "Qt6 installer"        'vrecord-qt6_*_windows_x86_64_setup.exe'
             need "Qt6 portable zip"     'vrecord-qt6_*_windows_x86_64_portable.zip'
             need "Qt6 .deb"             'vrecord-qt6_*_linux_*.deb'
+            need "Qt6 AppImage"         'vrecord-qt6_*_linux_x86_64.AppImage'
             need "Qt6 macOS x86_64"     'vrecord-qt6_*_macos_x86_64.app.zip'
             need "Qt6 macOS arm64"      'vrecord-qt6_*_macos_arm64.app.zip'
           else

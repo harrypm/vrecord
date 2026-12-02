@@ -18,7 +18,9 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    # 22.04: the packages' glibc floor is the build machine's (2.35 runs on
+    # Ubuntu 22.04+, Mint 21+, Debian 12+; a 24.04 build needed 2.39)
+    runs-on: ubuntu-22.04
     # a normal run takes ~15 min; a runner whose DNS died left apt retrying
     # for 2 h 20 min (2026-11-11): cap the job and make apt fail fast instead
     timeout-minutes: 75
@@ -34,10 +36,10 @@ jobs:
           sudo apt-get $APT_NET update
           sudo apt-get $APT_NET install -y --no-install-recommends \
             build-essential curl libgtk2.0-dev libgtk-3-dev bison flex texinfo \
-            git mkvtoolnix gnuplot xmlstarlet mpv mediaconch \
+            git mkvtoolnix gnuplot-nox xmlstarlet mpv mediaconch \
             libiec61883-dev libraw1394-dev libavc1394-dev libavc1394-tools \
             binutils file desktop-file-utils librsvg2-bin zlib1g-dev pkg-config \
-            cmake ninja-build qt6-base-dev libgl-dev
+            cmake ninja-build libgl-dev patchelf libxcb-cursor0 libopengl0
           # homebrew-on-linux for ffmpeg-ma (mediaarea tap) and a VENDORED
           # GUI stack. Two annotations were seen here:
           # 1. 'gtk+ has been deprecated ... disabled 2027-08-28' - FIXED by
@@ -117,6 +119,16 @@ jobs:
           dvrescue --version
           cd "$GITHUB_WORKSPACE"
 
+      # Qt from aqt, not apt: Ubuntu 22.04 has 6.2, and the packages bundle it
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          cache: true
+
       - name: Build and self-test the Qt6 frontend
         run: |
           eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
@@ -126,7 +138,7 @@ jobs:
             git clone --depth 1 https://github.com/MediaArea/decklink-sdk-headers.git Release/decklink-sdk-headers
             SDK="$PWD/Release/decklink-sdk-headers/DeckLinkSDK/Linux/include"
           fi
-          cmake -S qt6 -B qt6/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDECKLINK_SDK="$SDK"
+          cmake -S qt6 -B qt6/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DDECKLINK_INCLUDE_DIR="$SDK"
           cmake --build qt6/build
           # the GUI's own checks, offscreen, against this checkout as the package
           # (the card checks SKIP: no DeckLink on a runner)
@@ -143,7 +155,6 @@ jobs:
         id: deb
         run: |
           chmod +x Release/build-deb.sh
-          # QT6_BUILD (set above) also builds the vrecord-qt6 .deb (the Qt6 frontend on top of vrecord)
           ./Release/build-deb.sh
 
       - name: Build .AppImage (portable)
@@ -152,6 +163,34 @@ jobs:
         run: |
           chmod +x Release/build-appimage.sh
           ./Release/build-appimage.sh
+
+      # the Qt6 frontend's own .deb and AppImage: self-contained (backend,
+      # tools and Qt bundled), then installed / run and self-tested
+      - name: Build the Qt6 .deb + AppImage (self-contained)
+        id: qt6pkg
+        if: always() && steps.deb.outcome == 'success'
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          QMAKE="$QT_ROOT_DIR/bin/qmake" ./Release/build-qt6-linux.sh
+
+      - name: Test the Qt6 packages (no capture hardware)
+        if: always() && steps.qt6pkg.outcome == 'success'
+        run: |
+          export QT_QPA_PLATFORM=offscreen VRECORD_SELFTEST_ALLOW_NO_HARDWARE=1 APPIMAGE_EXTRACT_AND_RUN=1
+          LOG="$HOME/.local/share/vrecord/vrecord-qt6/VrecordQt6-selftest.log"
+          sudo apt-get install -y ./Release/artifacts/vrecord-qt6_*_linux_amd64.deb
+          # from a clean PATH, so nothing of brew or the build stands in
+          env -i HOME="$HOME" QT_QPA_PLATFORM=offscreen VRECORD_SELFTEST_ALLOW_NO_HARDWARE=1 PATH=/usr/bin:/bin \
+            /usr/bin/VrecordQt6 --self-test || { echo "::error::installed .deb: self-test failed"; cat "$LOG"; exit 1; }
+          echo ".deb self-test: $(grep -c '^PASS' "$LOG") passed"
+          for T in /opt/vrecord-qt6/usr/lib/vrecord/bin/*; do
+            if ldd "$T" 2> /dev/null | grep -q 'not found'; then echo "::error::$T: missing libraries"; ldd "$T" | grep 'not found'; exit 1; fi
+          done
+          sudo apt-get remove -y vrecord-qt6
+          APP="$(ls Release/artifacts/vrecord-qt6_*_linux_x86_64.AppImage)"
+          env -i HOME="$HOME" QT_QPA_PLATFORM=offscreen VRECORD_SELFTEST_ALLOW_NO_HARDWARE=1 APPIMAGE_EXTRACT_AND_RUN=1 PATH=/usr/bin:/bin \
+            "$APP" --self-test || { echo "::error::AppImage: self-test failed"; cat "$LOG"; exit 1; }
+          echo "AppImage self-test: $(grep -c '^PASS' "$LOG") passed"
 
       # two artifacts, so the .deb and the portable AppImage download separately
       - name: Collect artifacts

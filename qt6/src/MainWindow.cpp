@@ -1,5 +1,7 @@
 #include "MainWindow.h"
 
+#include <QSysInfo>
+
 #include "Platform.h"
 #include <cstdio>
 
@@ -1638,9 +1640,12 @@ void MainWindow::buildUi() {
     auto* inputModeLabel = new QLabel(QStringLiteral("Input Mode"), inputModeBox);
     inputModeLabel->setToolTip(QStringLiteral("What Record / Passthrough capture: DeckLink video, DV (FireWire) or audio only"));
     inputModeLayout->addWidget(inputModeLabel);
-    for (const auto& entry : QMap<QString, QString>{{QStringLiteral("0"), QStringLiteral("DeckLink")},
+    // (a plain pair list, not QMap::asKeyValueRange: that is Qt 6.4+, and
+    // Ubuntu 22.04 / Mint 21 ship Qt 6.2)
+    const QList<QPair<QString, QString>> inputModes{{QStringLiteral("0"), QStringLiteral("DeckLink")},
                                                     {QStringLiteral("1"), QStringLiteral("DV")},
-                                                    {QStringLiteral("2"), QStringLiteral("Audio")}}.asKeyValueRange()) {
+                                                    {QStringLiteral("2"), QStringLiteral("Audio")}};
+    for (const auto& entry : inputModes) {
         auto* radio = new QRadioButton(entry.second, inputModeBox);
         m_inputChoiceRadios.insert(entry.first, radio);
         inputModeLayout->addWidget(radio);
@@ -3066,6 +3071,7 @@ QStringList MainWindow::runSelfTest() {
               {"name":"vrecord-qt6_1.1.0_macos_arm64.app.zip","browser_download_url":"https://example.invalid/mac-arm64.zip","size":1},
               {"name":"vrecord-qt6_1.1.0_linux_amd64.deb","browser_download_url":"https://example.invalid/amd64.deb","size":1},
               {"name":"vrecord-qt6_1.1.0_linux_arm64.deb","browser_download_url":"https://example.invalid/arm64.deb","size":1},
+              {"name":"vrecord-qt6_1.1.0_linux_x86_64.AppImage","browser_download_url":"https://example.invalid/x86_64.AppImage","size":1},
               {"name":"vrecord-gtk_2026.11.26_linux_amd64.deb","browser_download_url":"https://example.invalid/gtk.deb","size":1},
               {"name":"SHA256SUMS.txt","browser_download_url":"https://example.invalid/sums","size":1}]},
             {"tag_name":"v2026.11.25","draft":false,"prerelease":false,"assets":[]},
@@ -3080,6 +3086,16 @@ QStringList MainWindow::runSelfTest() {
               compareOk && parsed && picked.tag == QStringLiteral("v1.1.0")
                   && picked.assetName.startsWith(QStringLiteral("vrecord-qt6_1.1.0_")),
               QStringLiteral("compare=%1 picked=%2 asset=%3 %4").arg(int(compareOk)).arg(picked.tag, picked.assetName, pickMessage));
+#if defined(Q_OS_LINUX)
+        // run from the AppImage: the AppImage, not the .deb
+        UpdateInfo pickedPortable;
+        QString portableMessage;
+        const bool parsedPortable = UpdateManager::parseRelease(list, true, &pickedPortable, &portableMessage);
+        const bool appImageExpected = QSysInfo::currentCpuArchitecture() != QStringLiteral("arm64");
+        check(QStringLiteral("Updater: an AppImage updates to the AppImage"),
+              appImageExpected ? (parsedPortable && pickedPortable.assetName.endsWith(QStringLiteral(".AppImage"))) : true,
+              QStringLiteral("asset=%1 %2").arg(pickedPortable.assetName, portableMessage));
+#endif
     }
     // audio constraints: Opus only in MKV / MP4, 2 capture channels drop the 3 & 4 mappings
     {

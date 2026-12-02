@@ -4,6 +4,9 @@ logs/
 Release/artifacts/
 Release/deb-pkg/
 Release/AppDir/
+Release/AppDir-qt6/
+Release/deb-qt6-pkg/
+Release/.linuxdeploy-tools/
 Release/*.deb
 Release/*.AppImage
 

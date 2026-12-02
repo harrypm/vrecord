@@ -1,5 +1,7 @@
 #include "UpdateManager.h"
 
+#include <cstdio>
+
 #include <QDesktopServices>
 #include <QSysInfo>
 
@@ -42,11 +44,13 @@ const QString kSetupSuffix = QStringLiteral("_macos_%1.app.zip")
 const QString kPortableSuffix = kSetupSuffix;
 const QString kPlatformName = QStringLiteral("macOS");
 #else
-// the vrecord-qt6 .deb, named after dpkg's architecture
+// the vrecord-qt6 .deb, named after dpkg's architecture; run from the
+// AppImage ("portable"), the AppImage, named after uname's
 const QString kAssetPrefix = QStringLiteral("vrecord-qt6_");
 const QString kSetupSuffix = QStringLiteral("_linux_%1.deb")
                                  .arg(QSysInfo::currentCpuArchitecture() == QStringLiteral("arm64") ? QStringLiteral("arm64") : QStringLiteral("amd64"));
-const QString kPortableSuffix = kSetupSuffix;
+const QString kPortableSuffix = QStringLiteral("_linux_%1.AppImage")
+                                    .arg(QSysInfo::currentCpuArchitecture() == QStringLiteral("arm64") ? QStringLiteral("aarch64") : QStringLiteral("x86_64"));
 const QString kPlatformName = QStringLiteral("Linux");
 #endif
 const QString kSumsName = QStringLiteral("SHA256SUMS.txt");
@@ -72,9 +76,16 @@ QString sha256OfFile(const QString& path) {
 UpdateManager::UpdateManager(const QString& packageRoot, QObject* parent)
     : QObject(parent)
     , m_packageRoot(packageRoot) {
+#if defined(Q_OS_LINUX)
+    // the AppImage runtime names the running AppImage in APPIMAGE; its
+    // settings stay in the user's (the package itself is read-only)
+    m_portable = !qEnvironmentVariable("APPIMAGE").isEmpty();
+    if (false) {
+#else
     // the portable zip carries portable.txt; the installer removes it
     m_portable = QFileInfo::exists(QDir(packageRoot).filePath(QStringLiteral("portable.txt")));
     if (m_portable) {
+#endif
         // portable: settings travel with the package
         m_settings = std::make_unique<QSettings>(QDir(packageRoot).filePath(QStringLiteral("vrecord-qt6-update.ini")), QSettings::IniFormat);
     } else {
@@ -414,9 +425,13 @@ void UpdateManager::verifyAsset(const QString& expectedSha) {
                                   .arg(m_info.assetName, expectedSha.left(16), actual.left(16)));
         return;
     }
+#ifdef Q_OS_WIN
     if (m_portable) {
         stagePortable();
     } else {
+#else
+    {
+#endif
         finishDownload(true, QStringLiteral("%1 downloaded and verified.").arg(m_info.assetName));
     }
 }
@@ -494,6 +509,28 @@ bool UpdateManager::launchInstall(qint64 processId, bool relaunch, QString* erro
     // Finder unpacks the .app.zip next to it, the software installer takes
     // the .deb); vrecord quits so its files can be replaced
     Q_UNUSED(processId);
+#if defined(Q_OS_LINUX)
+    if (m_portable) {
+        // the AppImage: the new file takes the running one's place (a rename:
+        // the running copy stays mapped until vrecord quits), then starts
+        const QString target = qEnvironmentVariable("APPIMAGE");
+        const QString staged = target + QStringLiteral(".update");
+        QFile::remove(staged);
+        if (!QFile::copy(m_assetPath, staged)
+            || !QFile::setPermissions(staged, QFile::permissions(staged) | QFileDevice::ExeOwner | QFileDevice::ExeGroup
+                                                  | QFileDevice::ExeOther | QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+            || std::rename(QFile::encodeName(staged).constData(), QFile::encodeName(target).constData()) != 0) {
+            QFile::remove(staged);
+            *error = QStringLiteral("Could not replace %1 (is its folder writable?) - the new AppImage is %2.")
+                         .arg(QDir::toNativeSeparators(target), QDir::toNativeSeparators(m_assetPath));
+            return false;
+        }
+        if (relaunch) {
+            QProcess::startDetached(target, {});
+        }
+        return true;
+    }
+#endif
     Q_UNUSED(relaunch);
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(m_assetPath))) {
         *error = QStringLiteral("Could not open %1 - install it by hand.").arg(QDir::toNativeSeparators(m_assetPath));

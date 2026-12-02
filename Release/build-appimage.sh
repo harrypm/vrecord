@@ -27,39 +27,9 @@ cp ../vplay "$APPDIR/usr/bin/" 2>/dev/null || true
 chmod 755 "$APPDIR/usr/bin/"*
 cp -r ../Resources/* "$APPDIR/usr/share/vrecord/Resources/"
 
-# --- runtime binaries ---
-for BIN in ffmpeg-ma ffplay-ma ffprobe-ma gtkdialog mpv mediaconch mediainfo \
-           mkvextract mkvinfo mkvmerge mkvpropedit xmlstarlet cowsay gnuplot \
-           dvrescue dvpackager deckcontrol timecodexml2webvtt; do
-    BINPATH="$(command -v "$BIN" 2>/dev/null || true)"
-    if [ -n "$BINPATH" ]; then
-        cp "$BINPATH" "$APPDIR/usr/lib/vrecord/bin/"
-    fi
-done
-
-# --- linuxbrew shared libraries (resolved transitively: ldd the
-#     executables AND every collected .so until no new ones appear,
-#     otherwise deps-of-deps like libx264 under libavcodec go missing) ---
-CHANGED=1
-while [ "$CHANGED" = 1 ]; do
-    CHANGED=0
-    for BIN in "$APPDIR/usr/lib/vrecord/bin/"* "$APPDIR/usr/lib/vrecord/lib/"*; do
-        [ -f "$BIN" ] || continue
-        for LIB in $(ldd "$BIN" 2>/dev/null | awk '/=> \// { print $3 }'); do
-            case "$LIB" in
-                *linuxbrew*|*libavc1394*|*libraw1394*|*libiec61883*|*librom1394*)
-                    # brew libs are only on the build machine, and the dv/1394
-                    # libs are runtime deps of the bundled dvrescue
-                    DEST="$APPDIR/usr/lib/vrecord/lib/$(basename "$LIB")"
-                    if [ ! -f "$DEST" ]; then
-                        cp "$LIB" "$DEST"
-                        CHANGED=1
-                    fi
-                    ;;
-            esac
-        done
-    done
-done
+# --- runtime tools + their libraries, relocated so they run without brew
+#     (system loader, $ORIGIN search paths; see linux-bundle-tools.sh) ---
+bash "$RELEASE_DIR/linux-bundle-tools.sh" "$APPDIR/usr"
 
 # --- desktop entry and icon ---
 cp ../Resources/vrecord-icon.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/vrecord.svg"
