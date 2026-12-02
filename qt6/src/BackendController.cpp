@@ -126,11 +126,16 @@ QString audioMeterFilter() {
                           "ametadata=mode=print:direct=1:file='pipe\\:2'");
 }
 
-// monitored stereo pair: MONITOR_PAIR_CHOICE "1/2", "3/4", ... -> 0, 1, ...
-int monitorPair(const VrecordConfig& config) {
-    const QString choice = config.value(QStringLiteral("MONITOR_PAIR_CHOICE"), QStringLiteral("1/2"));
+// a stereo pair choice "1/2", "3/4", ... -> 0, 1, ...
+int pairChoice(const VrecordConfig& config, const QString& key) {
+    const QString choice = config.value(key, QStringLiteral("1/2"));
     const int first = choice.section(QLatin1Char('/'), 0, 0).toInt();
     return first >= 1 ? (first - 1) / 2 : 0;
+}
+
+// monitored stereo pair of the input (MONITOR_PAIR_CHOICE)
+int monitorPair(const VrecordConfig& config) {
+    return pairChoice(config, QStringLiteral("MONITOR_PAIR_CHOICE"));
 }
 
 QString describeMode(const QString& code) {
@@ -1070,6 +1075,20 @@ bool BackendController::startFileOutput(const VrecordConfig& config, QString* er
     m_playbackMedia = media;
     m_playbackMode = target;
     m_playbackFilter = filter;
+    // audio: the chosen pair of the file (OUTPUT_PAIR_CHOICE) on card
+    // channels 1/2; files with up to 2 channels go out as before (mono on both)
+    m_playbackAudioFilter.clear();
+    if (media.audioChannels > 2) {
+        int pair = pairChoice(config, QStringLiteral("OUTPUT_PAIR_CHOICE"));
+        if (pair * 2 + 2 > media.audioChannels) {
+            description += QStringLiteral(", audio %1 not in the file (%2 channels): playing 1/2")
+                               .arg(config.value(QStringLiteral("OUTPUT_PAIR_CHOICE"))).arg(media.audioChannels);
+            pair = 0;
+        } else {
+            description += QStringLiteral(", audio channels %1/%2 of %3").arg(pair * 2 + 1).arg(pair * 2 + 2).arg(media.audioChannels);
+        }
+        m_playbackAudioFilter = QStringLiteral("pan=stereo|c0=c%1|c1=c%2").arg(pair * 2).arg(pair * 2 + 1);
+    }
     m_playbackGpuDecode = config.value(QStringLiteral("OUTPUT_GPU_DECODE_CHOICE"), QStringLiteral("true")) != QStringLiteral("false");
     if (m_playbackGpuDecode) {
         description += QStringLiteral(", GPU decode (%1)").arg(Platform::gpuDecodeMethod());
@@ -1135,7 +1154,7 @@ bool BackendController::probeMediaFile(const QString& file, MediaInfo* info, QSt
     probe.start(ffprobePath(),
                 {QStringLiteral("-v"), QStringLiteral("error"),
                  QStringLiteral("-show_entries"),
-                 QStringLiteral("format=duration:stream=codec_type,width,height,r_frame_rate,sample_aspect_ratio,field_order,pix_fmt"),
+                 QStringLiteral("format=duration:stream=codec_type,width,height,r_frame_rate,sample_aspect_ratio,field_order,pix_fmt,channels"),
                  QStringLiteral("-of"), QStringLiteral("json"), file});
     if (!probe.waitForFinished(15000)) {
         probe.kill();
@@ -1151,6 +1170,9 @@ bool BackendController::probeMediaFile(const QString& file, MediaInfo* info, QSt
         const QJsonObject stream = value.toObject();
         const QString type = stream.value(QStringLiteral("codec_type")).toString();
         if (type == QStringLiteral("audio")) {
+            if (!info->hasAudio) {
+                info->audioChannels = stream.value(QStringLiteral("channels")).toInt();
+            }
             info->hasAudio = true;
         } else if (type == QStringLiteral("video") && !haveVideo) {
             haveVideo = true;
@@ -1356,6 +1378,11 @@ bool BackendController::launchFileOutputProcess(qint64 frame, bool hold, QString
     if (hold) {
         arguments << QStringLiteral("-r") << QStringLiteral("%1/%2").arg(num).arg(den);
     }
+    // the chosen file pair (a held frame plays silence)
+    const QString audioPair = hold ? QString() : m_playbackAudioFilter;
+    if (!audioPair.isEmpty()) {
+        arguments << QStringLiteral("-af") << audioPair;
+    }
     arguments << QStringLiteral("-c:v") << (cardEightBit ? QStringLiteral("wrapped_avframe") : QStringLiteral("v210"))
               << QStringLiteral("-c:a") << QStringLiteral("pcm_s16le")
               << QStringLiteral("-ar") << QStringLiteral("48000")
@@ -1370,7 +1397,7 @@ bool BackendController::launchFileOutputProcess(qint64 frame, bool hold, QString
               // output level meters: the card's audio, downmixed the same way
               << QStringLiteral("-map") << (hold ? QStringLiteral("1:a:0") : QStringLiteral("0:a:0?"))
               << QStringLiteral("-ac") << QStringLiteral("2")
-              << QStringLiteral("-af") << audioMeterFilter()
+              << QStringLiteral("-af") << (audioPair.isEmpty() ? audioMeterFilter() : audioPair + QLatin1Char(',') + audioMeterFilter())
               << QStringLiteral("-f") << QStringLiteral("null") << QStringLiteral("-");
 
     FrameFeed::Attempt attempt;

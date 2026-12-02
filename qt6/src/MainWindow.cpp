@@ -11,6 +11,8 @@
 #include "Wss.h"
 #include "DeckControl.h"
 
+#include <QAbstractItemView>
+#include <cmath>
 #include <QApplication>
 #include <QUrl>
 #include <QDragEnterEvent>
@@ -1234,35 +1236,39 @@ void MainWindow::buildUi() {
     auto* previewRoot = new QHBoxLayout(previewTab);
     auto* livePreviewBox = new QGroupBox(QStringLiteral("Live input preview"), previewTab);
     auto* livePreviewLayout = new QVBoxLayout(livePreviewBox);
-    auto* outputDeviceBox = new QGroupBox(QStringLiteral("Output device feed"), previewTab);
+    auto* outputDeviceBox = new QGroupBox(QStringLiteral("Live output preview"), previewTab);
     auto* outputDeviceLayout = new QVBoxLayout(outputDeviceBox);
     m_inputView = new VideoView(livePreviewBox);
     m_outputView = new VideoView(outputDeviceBox);
     m_outputView->clearFrame(QStringLiteral("No hardware output running"));
-    const QSize transportIconSize(28, 28);
-    const QSize transportButtonSize(56, 40);
+    // icon only (the name is the tooltip), the size of the Deck Control transport
+    const QSize transportIconSize(20, 20);
+    const QSize transportButtonSize(40, 30);
     m_playPauseButton = new QPushButton(styleIcon(QStyle::SP_MediaPlay), QString(), outputDeviceBox);
     m_playPauseButton->setToolTip(QStringLiteral("Play / Pause (holds the exact frame)"));
     m_playPauseButton->setIconSize(transportIconSize);
-    m_playPauseButton->setMinimumSize(transportButtonSize);
+    m_playPauseButton->setFixedSize(transportButtonSize);
     auto* btnBack100 = new QPushButton(styleIcon(QStyle::SP_MediaSkipBackward), QString(), outputDeviceBox);
     btnBack100->setToolTip(QStringLiteral("Step back 100 frames"));
     btnBack100->setIconSize(transportIconSize);
-    btnBack100->setMinimumSize(transportButtonSize);
+    btnBack100->setFixedSize(transportButtonSize);
     auto* btnBack1 = new QPushButton(styleIcon(QStyle::SP_ArrowLeft), QString(), outputDeviceBox);
     btnBack1->setToolTip(QStringLiteral("Step back 1 frame"));
     btnBack1->setIconSize(transportIconSize);
-    btnBack1->setMinimumSize(transportButtonSize);
+    btnBack1->setFixedSize(transportButtonSize);
     auto* btnFwd1 = new QPushButton(styleIcon(QStyle::SP_ArrowRight), QString(), outputDeviceBox);
     btnFwd1->setToolTip(QStringLiteral("Step forward 1 frame"));
     btnFwd1->setIconSize(transportIconSize);
-    btnFwd1->setMinimumSize(transportButtonSize);
+    btnFwd1->setFixedSize(transportButtonSize);
     auto* btnFwd100 = new QPushButton(styleIcon(QStyle::SP_MediaSkipForward), QString(), outputDeviceBox);
     btnFwd100->setToolTip(QStringLiteral("Step forward 100 frames"));
     btnFwd100->setIconSize(transportIconSize);
-    btnFwd100->setMinimumSize(transportButtonSize);
+    btnFwd100->setFixedSize(transportButtonSize);
     m_seekSlider = new QSlider(Qt::Horizontal, outputDeviceBox);
-    m_seekSlider->setRange(0, 10000);
+    // whole seconds: arrow keys step 1 s, a click on the groove 10 s
+    m_seekSlider->setRange(0, 0);
+    m_seekSlider->setSingleStep(1);
+    m_seekSlider->setPageStep(10);
     // counter: one editable timecode and the duration, monospace and fixed
     // width so nothing shifts. Editing applies live: type over the digits,
     // or wheel / Up / Down on the HH, MM, SS or FF part, and the output seeks
@@ -1273,18 +1279,49 @@ void MainWindow::buildUi() {
     m_counterPanel->setFrameShadow(QFrame::Sunken);
     m_counterPanel->setBackgroundRole(QPalette::Base);
     m_counterPanel->setAutoFillBackground(true);
+    // the counter box keeps the size it had with a 1.2x font (width) and the
+    // transport button height; the digits get the largest font that still
+    // fits in it, with only a thin edit outline around them
+    const QString positionText = QStringLiteral("00:00:00:00");
+    const QString durationText = QStringLiteral("/00:00:00:00");
+    const int counterMargin = 3;    // panel layout: left / right
+    const int counterSpacing = 2;
+    const int editChrome = 6;       // edit border + padding + style frame
+    // (the box width is the one the 1.2x monospace counter had)
     QFont counterFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    counterFont.setPointSizeF(counterFont.pointSizeF() * 1.5);
+    const qreal basePoints = counterFont.pointSizeF() > 0 ? counterFont.pointSizeF() : 9.0;
+    counterFont.setPointSizeF(basePoints * 1.2);
+    const int counterBoxWidth = [&] {
+        const QFontMetrics m(counterFont);
+        return 8 + 2 + m.horizontalAdvance(positionText) + 20 + m.horizontalAdvance(QStringLiteral("/ 00:00:00:00")) + 4;
+    }();
+    const int counterBoxHeight = transportButtonSize.height();
+    // position and duration: one monospace face at one size (every digit
+    // the same width and height); the characters sit 1 px closer than the
+    // font's own spacing, which buys the width for a bigger size
+    counterFont.setLetterSpacing(QFont::AbsoluteSpacing, -1);
+    for (qreal points = basePoints * 1.2 + 0.25; points <= basePoints * 2.5; points += 0.25) {
+        QFont bigger = counterFont;
+        bigger.setPointSizeF(points);
+        const QFontMetrics m(bigger);
+        const int width = 2 * counterMargin + counterSpacing + m.horizontalAdvance(positionText) + editChrome
+                          + m.horizontalAdvance(durationText);
+        if (width > counterBoxWidth || m.height() > counterBoxHeight - 4) {
+            break;
+        }
+        counterFont = bigger;
+    }
     const QFontMetrics counterMetrics(counterFont);
+    const QFont durationFont = counterFont;
     m_timecodeEdit = new QLineEdit(QStringLiteral("00:00:00:00"), m_counterPanel);
     m_timecodeEdit->setFont(counterFont);
     m_timecodeEdit->setInputMask(QStringLiteral("99:99:99:99"));
     m_timecodeEdit->setAlignment(Qt::AlignCenter);
-    m_timecodeEdit->setFixedWidth(counterMetrics.horizontalAdvance(QStringLiteral("00:00:00:00")) + 20);
+    m_timecodeEdit->setFixedWidth(counterMetrics.horizontalAdvance(positionText) + editChrome);
     // editable look without a heavy box: a thin outline on hover, the
     // highlight colour while editing
     m_timecodeEdit->setStyleSheet(QStringLiteral(
-        "QLineEdit { border: 1px solid transparent; border-radius: 3px; background: transparent; padding: 1px 4px; }"
+        "QLineEdit { border: 1px solid transparent; border-radius: 3px; background: transparent; padding: 0px 1px; }"
         "QLineEdit:hover { border-color: palette(mid); }"
         "QLineEdit:focus { border-color: palette(highlight); background: palette(base); }"));
     m_timecodeEdit->setToolTip(QStringLiteral("Position (HH:MM:SS:FF) - edits seek live.\n"
@@ -1295,9 +1332,9 @@ void MainWindow::buildUi() {
     m_timecodeSeekTimer->setSingleShot(true);
     m_timecodeSeekTimer->setInterval(250);
     // the duration: same face and size, dimmed, on the same baseline
-    m_positionLabel = new QLabel(QStringLiteral("/ 00:00:00:00"), m_counterPanel);
-    m_positionLabel->setFont(counterFont);
-    m_positionLabel->setFixedWidth(counterMetrics.horizontalAdvance(QStringLiteral("/ 00:00:00:00")) + 4);
+    m_positionLabel = new QLabel(QStringLiteral("/00:00:00:00"), m_counterPanel);
+    m_positionLabel->setFont(durationFont);
+    m_positionLabel->setFixedWidth(QFontMetrics(durationFont).horizontalAdvance(durationText));
     m_positionLabel->setToolTip(QStringLiteral("Duration"));
     {
         QPalette dim = m_positionLabel->palette();
@@ -1332,8 +1369,8 @@ void MainWindow::buildUi() {
     m_outputInfoText = new QPlainTextEdit(this);
     m_outputInfoText->setReadOnly(true);
     m_outputMeter = new LevelMeter(this);
-    m_outputMeter->setTitle(QStringLiteral("out"));
-    m_previewMeter->setTitle(QStringLiteral("in"));
+    m_outputMeter->setTitle(QStringLiteral("Out"));
+    m_previewMeter->setTitle(QStringLiteral("In"));
     m_previewMeter->setPairOnly(true);   // 2 channels wide: the monitored pair
     m_monitorPairCombo = makeCombo({QStringLiteral("1/2"), QStringLiteral("3/4"), QStringLiteral("5/6"), QStringLiteral("7/8"),
                                     QStringLiteral("9/10"), QStringLiteral("11/12"), QStringLiteral("13/14"), QStringLiteral("15/16")});
@@ -1353,8 +1390,54 @@ void MainWindow::buildUi() {
     livePreviewLayout->addLayout(inputControlRow);
     livePreviewLayout->addStretch(1);
 
-    // ---- output side: devices side by side, the signal generator in one
-    // compact block with the output standard, then picture + meters + transport
+    // ---- output side, laid out like the input side: caption, picture with
+    // its meters (level with the input picture), transport under it, then
+    // the devices and the generator / standard block
+    outputDeviceLayout->addWidget(new QLabel(QStringLiteral("Output preview (what the hardware output is playing)"), outputDeviceBox));
+    // picture + meter, and under them the transport (centred under the
+    // picture) and the channel pair (under the meter)
+    auto* outputPictureGrid = new QGridLayout();
+    outputPictureGrid->setContentsMargins(0, 0, 0, 0);
+    outputPictureGrid->setHorizontalSpacing(outputDeviceLayout->spacing());
+    outputPictureGrid->addWidget(m_outputView, 0, 0);
+    outputPictureGrid->addWidget(m_outputMeter, 0, 1);
+    outputPictureGrid->setColumnStretch(0, 1);
+    outputDeviceLayout->addLayout(outputPictureGrid);
+    auto* transportRow = new QHBoxLayout();
+    transportRow->setSpacing(4);
+    transportRow->addStretch(1);
+    transportRow->addWidget(btnBack100);
+    transportRow->addWidget(btnBack1);
+    transportRow->addWidget(m_playPauseButton);
+    transportRow->addWidget(btnFwd1);
+    transportRow->addWidget(btnFwd100);
+    // the counter to the right of the buttons, the height of the buttons
+    transportRow->addSpacing(10);
+    auto* counterRow = new QHBoxLayout(m_counterPanel);
+    counterRow->setContentsMargins(counterMargin, 0, counterMargin, 0);
+    counterRow->setSpacing(counterSpacing);
+    counterRow->addWidget(m_timecodeEdit, 0, Qt::AlignVCenter);
+    counterRow->addWidget(m_positionLabel, 0, Qt::AlignVCenter);
+    m_counterPanel->setFixedSize(counterBoxWidth, counterBoxHeight);
+    m_counterPanel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    transportRow->addWidget(m_counterPanel);
+    // the output's channel pair, as Monitor pair is for the input: the
+    // picker under the meter, its "CH" label at the end of the transport row
+    auto* outputPairLabel = new QLabel(QStringLiteral("CH"), outputDeviceBox);
+    m_outputPairCombo = makeCombo({QStringLiteral("1/2"), QStringLiteral("3/4"), QStringLiteral("5/6"), QStringLiteral("7/8"),
+                                   QStringLiteral("9/10"), QStringLiteral("11/12"), QStringLiteral("13/14"), QStringLiteral("15/16")});
+    m_outputPairCombo->setToolTip(QStringLiteral("Audio channels of the playout file sent to the output's channels 1/2.\n"
+                                                 "Files with up to 2 channels play as they are; a pair the file does not have plays 1/2."));
+    outputPairLabel->setToolTip(m_outputPairCombo->toolTip());
+    m_outputPairCombo->setFixedHeight(transportButtonSize.height());
+    // exactly the meter's width: the output picture stays the size of the input one
+    m_outputPairCombo->setFixedWidth(m_outputMeter->sizeHint().width());
+    m_outputPairCombo->view()->setMinimumWidth(m_outputPairCombo->view()->sizeHintForColumn(0) + 2 * m_outputPairCombo->view()->frameWidth() + 8);
+    transportRow->addStretch(1);
+    transportRow->addWidget(outputPairLabel);
+    outputPictureGrid->addLayout(transportRow, 1, 0);
+    outputPictureGrid->addWidget(m_outputPairCombo, 1, 1);
+    outputDeviceLayout->addWidget(m_seekSlider);
     auto* deviceGrid = new QGridLayout();
     deviceGrid->addWidget(new QLabel(QStringLiteral("Hardware output device"), outputDeviceBox), 0, 0);
     deviceGrid->addWidget(new QLabel(QStringLiteral("Relay output device"), outputDeviceBox), 0, 1);
@@ -1407,27 +1490,30 @@ void MainWindow::buildUi() {
                                                  "Frame blend mixes neighbouring frames (smoother, softer).\n"
                                                  "Interlaced files are deinterlaced first; interlaced outputs get real fields."));
     outputDeviceLayout->addWidget(generatorBox);
-    auto* outputPictureRow = new QHBoxLayout();
-    outputPictureRow->addWidget(m_outputView, 1);
-    outputPictureRow->addWidget(m_outputMeter);
-    outputDeviceLayout->addLayout(outputPictureRow);
-    auto* transportRow = new QHBoxLayout();
-    transportRow->addWidget(btnBack100);
-    transportRow->addWidget(btnBack1);
-    transportRow->addWidget(m_playPauseButton);
-    transportRow->addWidget(btnFwd1);
-    transportRow->addWidget(btnFwd100);
-    outputDeviceLayout->addLayout(transportRow);
-    outputDeviceLayout->addWidget(m_seekSlider);
-    auto* counterRow = new QHBoxLayout(m_counterPanel);
-    counterRow->setContentsMargins(8, 4, 8, 4);
-    counterRow->setSpacing(6);
-    counterRow->addStretch(1);
-    counterRow->addWidget(m_timecodeEdit, 0, Qt::AlignVCenter);
-    counterRow->addWidget(m_positionLabel, 0, Qt::AlignVCenter);
-    counterRow->addStretch(1);
-    outputDeviceLayout->addWidget(m_counterPanel);
     outputDeviceLayout->addStretch(1);
+    // two equal columns, so the input and output pictures are the same size
+    // side by side (the output column's device / generator rows would
+    // otherwise make it the wider one)
+    for (QGroupBox* box : {livePreviewBox, outputDeviceBox}) {
+        QSizePolicy policy = box->sizePolicy();
+        policy.setHorizontalPolicy(QSizePolicy::Ignored);
+        policy.setHorizontalStretch(1);
+        box->setSizePolicy(policy);
+    }
+    // the long choices (pattern names, conversion modes) must not set the
+    // column width: the combos shrink, their lists still show the full names
+    for (QComboBox* combo : {m_testPatternCombo, m_testAudioCombo, m_outputScalingCombo, m_outputRateCombo,
+                             m_videoOutputDeviceCombo, m_relayDeviceCombo}) {
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo->setMinimumContentsLength(8);
+    }
+    // fixed lists: open wide enough for the longest name
+    for (QComboBox* combo : {m_testPatternCombo, m_testAudioCombo, m_outputScalingCombo, m_outputRateCombo}) {
+        combo->view()->setMinimumWidth(combo->view()->sizeHintForColumn(0) + 2 * combo->view()->frameWidth() + 8);
+    }
+    const int columnMinimum = qMax(livePreviewBox->minimumSizeHint().width(), outputDeviceBox->minimumSizeHint().width());
+    livePreviewBox->setMinimumWidth(columnMinimum);
+    outputDeviceBox->setMinimumWidth(columnMinimum);
     previewRoot->addWidget(livePreviewBox, 1);
     previewRoot->addWidget(outputDeviceBox, 1);
     // first tab, and the one the window opens on
@@ -1436,7 +1522,19 @@ void MainWindow::buildUi() {
 
     root->addWidget(m_tabs);
 
-    auto* directoryRow = new QHBoxLayout();
+    // the settings under the tabs: one three-column grid, so the boxes of
+    // every row share their edges; labels sit beside their fields (one line
+    // per box) and the boxes keep tight margins
+    auto* settingsGrid = new QGridLayout();
+    settingsGrid->setHorizontalSpacing(8);
+    settingsGrid->setVerticalSpacing(4);
+    for (int column = 0; column < 3; ++column) {
+        settingsGrid->setColumnStretch(column, 1);
+    }
+    const auto compact = [](QLayout* layout) {
+        layout->setContentsMargins(8, 4, 8, 6);
+        layout->setSpacing(6);
+    };
     auto* dirBox = new QGroupBox(QStringLiteral("Select a recording directory"), central);
     auto* dirLayout = new QHBoxLayout(dirBox);
     m_dirEdit = makeLineEdit();
@@ -1458,9 +1556,12 @@ void MainWindow::buildUi() {
     playFileBrowseButton->setIconSize(QSize(20, 20));
     playFileLayout->addWidget(m_playFileEdit);
     playFileLayout->addWidget(playFileBrowseButton);
-    directoryRow->addWidget(dirBox);
-    directoryRow->addWidget(logDirBox);
-    directoryRow->addWidget(playFileBox);
+    for (QLayout* layout : {static_cast<QLayout*>(dirLayout), static_cast<QLayout*>(logDirLayout), static_cast<QLayout*>(playFileLayout)}) {
+        compact(layout);
+    }
+    settingsGrid->addWidget(dirBox, 0, 0);
+    settingsGrid->addWidget(logDirBox, 0, 1);
+    settingsGrid->addWidget(playFileBox, 0, 2);
     // drag and drop: a folder (or a file - its folder is used) onto the
     // recording / auxiliary folder boxes, a media file onto the playout box or
     // straight onto the output picture
@@ -1473,50 +1574,69 @@ void MainWindow::buildUi() {
     for (QWidget* widget : std::initializer_list<QWidget*>{playFileBox, m_playFileEdit, playFileBrowseButton, m_outputView}) {
         registerDropTarget(widget, m_playFileEdit, false);
     }
-    root->addLayout(directoryRow);
 
-    auto* eventRow = new QHBoxLayout();
     auto* recordEventBox = new QGroupBox(QStringLiteral("Recording event options"), central);
-    auto* recordEventLayout = new QGridLayout(recordEventBox);
+    auto* recordEventLayout = new QHBoxLayout(recordEventBox);
+    compact(recordEventLayout);
     m_idEdit = makeLineEdit();
     m_technicianEdit = makeLineEdit();
     m_durationHoursEdit = makeLineEdit();
     m_durationMinutesEdit = makeLineEdit();
     m_durationSecondsEdit = makeLineEdit();
-    recordEventLayout->addWidget(new QLabel(QStringLiteral("Name of Recording"), recordEventBox), 0, 0);
-    recordEventLayout->addWidget(m_idEdit, 1, 0);
-    recordEventLayout->addWidget(new QLabel(QStringLiteral("Name of the person digitizing this tape"), recordEventBox), 0, 1);
-    recordEventLayout->addWidget(m_technicianEdit, 1, 1);
-    recordEventLayout->addWidget(new QLabel(QStringLiteral("Recording time (HH:MM:SS)"), recordEventBox), 0, 2);
-    auto* durationLayout = new QHBoxLayout();
-    durationLayout->addWidget(m_durationHoursEdit);
-    durationLayout->addWidget(new QLabel(QStringLiteral(":"), recordEventBox));
-    durationLayout->addWidget(m_durationMinutesEdit);
-    durationLayout->addWidget(new QLabel(QStringLiteral(":"), recordEventBox));
-    durationLayout->addWidget(m_durationSecondsEdit);
-    recordEventLayout->addLayout(durationLayout, 1, 2);
+    recordEventLayout->addWidget(new QLabel(QStringLiteral("Name of Recording"), recordEventBox));
+    recordEventLayout->addWidget(m_idEdit, 3);
+    recordEventLayout->addSpacing(6);
+    auto* technicianLabel = new QLabel(QStringLiteral("Digitized by"), recordEventBox);
+    technicianLabel->setToolTip(QStringLiteral("Name of the person digitizing this tape"));
+    m_technicianEdit->setToolTip(technicianLabel->toolTip());
+    recordEventLayout->addWidget(technicianLabel);
+    recordEventLayout->addWidget(m_technicianEdit, 3);
+    recordEventLayout->addSpacing(6);
+    recordEventLayout->addWidget(new QLabel(QStringLiteral("Recording time"), recordEventBox));
+    // HH : MM : SS, each just wide enough for its digits
+    const int timeFieldWidth = m_durationHoursEdit->fontMetrics().horizontalAdvance(QStringLiteral("000")) + 16;
+    const QStringList timeHints{QStringLiteral("HH"), QStringLiteral("MM"), QStringLiteral("SS")};
+    const QList<QLineEdit*> timeFields{m_durationHoursEdit, m_durationMinutesEdit, m_durationSecondsEdit};
+    for (int i = 0; i < timeFields.size(); ++i) {
+        timeFields.at(i)->setFixedWidth(timeFieldWidth);
+        timeFields.at(i)->setAlignment(Qt::AlignCenter);
+        timeFields.at(i)->setPlaceholderText(timeHints.at(i));
+        timeFields.at(i)->setToolTip(QStringLiteral("Recording time (HH:MM:SS)"));
+        if (i > 0) {
+            recordEventLayout->addWidget(new QLabel(QStringLiteral(":"), recordEventBox));
+        }
+        recordEventLayout->addWidget(timeFields.at(i));
+    }
 
     auto* namingBox = new QGroupBox(QStringLiteral("File naming options"), central);
-    auto* namingLayout = new QGridLayout(namingBox);
+    auto* namingLayout = new QHBoxLayout(namingBox);
+    compact(namingLayout);
     m_prefixEdit = makeLineEdit();
     m_suffixEdit = makeLineEdit();
     m_enableSuffixCheck = makeCheckBox(QStringLiteral("Enable suffixes"));
-    namingLayout->addWidget(new QLabel(QStringLiteral("Optional filename prefix"), namingBox), 0, 0);
-    namingLayout->addWidget(m_prefixEdit, 1, 0);
-    namingLayout->addWidget(new QLabel(QStringLiteral("Optional filename suffix"), namingBox), 0, 1);
-    namingLayout->addWidget(m_suffixEdit, 1, 1);
-    namingLayout->addWidget(m_enableSuffixCheck, 1, 2);
-    eventRow->addWidget(recordEventBox, 2);
-    eventRow->addWidget(namingBox, 1);
-    root->addLayout(eventRow);
+    m_prefixEdit->setPlaceholderText(QStringLiteral("optional"));
+    m_suffixEdit->setPlaceholderText(QStringLiteral("optional"));
+    m_prefixEdit->setToolTip(QStringLiteral("Optional filename prefix"));
+    m_suffixEdit->setToolTip(QStringLiteral("Optional filename suffix"));
+    namingLayout->addWidget(new QLabel(QStringLiteral("Prefix"), namingBox));
+    namingLayout->addWidget(m_prefixEdit, 1);
+    namingLayout->addSpacing(6);
+    namingLayout->addWidget(new QLabel(QStringLiteral("Suffix"), namingBox));
+    namingLayout->addWidget(m_suffixEdit, 1);
+    namingLayout->addWidget(m_enableSuffixCheck);
+    settingsGrid->addWidget(recordEventBox, 1, 0, 1, 2);
+    settingsGrid->addWidget(namingBox, 1, 2);
 
     auto* outputNameBox = new QGroupBox(QStringLiteral("Output Filename"), central);
     auto* outputNameLayout = new QVBoxLayout(outputNameBox);
+    compact(outputNameLayout);
     auto* outputNameLabel = new QLabel(outputNameBox);
     outputNameLayout->addWidget(outputNameLabel);
 
     auto* inputModeBox = new QGroupBox(QStringLiteral("Input Mode"), central);
     auto* inputModeLayout = new QHBoxLayout(inputModeBox);
+    compact(inputModeLayout);
+    inputModeLayout->setSpacing(16);
     for (const auto& entry : QMap<QString, QString>{{QStringLiteral("0"), QStringLiteral("DeckLink")},
                                                     {QStringLiteral("1"), QStringLiteral("DV")},
                                                     {QStringLiteral("2"), QStringLiteral("Audio")}}.asKeyValueRange()) {
@@ -1563,10 +1683,9 @@ void MainWindow::buildUi() {
     actionBar->addWidget(audioButton);
     actionBar->addWidget(fileOutputButton);
     actionBar->addWidget(stopOutputButton);
-    auto* summaryRow = new QHBoxLayout();
-    summaryRow->addWidget(inputModeBox, 1);
-    summaryRow->addWidget(outputNameBox, 2);
-    root->addLayout(summaryRow);
+    settingsGrid->addWidget(inputModeBox, 2, 0);
+    settingsGrid->addWidget(outputNameBox, 2, 1, 1, 2);
+    root->addLayout(settingsGrid);
     root->addLayout(actionBar);
     // buttons sit at the bottom edge: small bottom margin, no status strip
     {
@@ -1773,6 +1892,9 @@ void MainWindow::buildUi() {
     connect(m_gpuDecodeCheck, &QCheckBox::clicked, this, [restartPlayoutIfRunning](bool) {
         restartPlayoutIfRunning();
     });
+    connect(m_outputPairCombo, &QComboBox::activated, this, [restartPlayoutIfRunning](int) {
+        restartPlayoutIfRunning();
+    });
     connect(m_testPatternCombo, &QComboBox::activated, this, [restartTestSignalIfRunning](int) {
         restartTestSignalIfRunning();
     });
@@ -1882,6 +2004,13 @@ void MainWindow::buildUi() {
     connect(btnFwd100, &QPushButton::clicked, this, [this] { stepPlayback(100); });
     connect(m_seekSlider, &QSlider::sliderPressed, this, [this] { m_sliderDragging = true; });
     connect(m_seekSlider, &QSlider::sliderReleased, this, &MainWindow::seekToSlider);
+    // arrow keys / groove clicks seek at once (a drag seeks on release;
+    // the playback readout sets the value with signals blocked)
+    connect(m_seekSlider, &QSlider::valueChanged, this, [this] {
+        if (!m_sliderDragging) {
+            seekToSlider();
+        }
+    });
     // live timecode editing: every typed digit (re)starts a short debounce,
     // then the output seeks there; Enter seeks at once and leaves the field
     connect(m_timecodeEdit, &QLineEdit::textEdited, this, [this] { m_timecodeSeekTimer->start(); });
@@ -1976,6 +2105,7 @@ void MainWindow::populateFromConfig() {
     setChoice(m_outputScalingCombo, m_config.value(QStringLiteral("OUTPUT_SCALING_CHOICE")), PlayoutConversion::scalingChoices().first());
     setChoice(m_outputRateCombo, m_config.value(QStringLiteral("OUTPUT_RATE_CONVERSION_CHOICE")), PlayoutConversion::rateChoices().first());
     m_gpuDecodeCheck->setChecked(m_config.value(QStringLiteral("OUTPUT_GPU_DECODE_CHOICE"), QStringLiteral("true")) != QStringLiteral("false"));
+    setChoice(m_outputPairCombo, m_config.value(QStringLiteral("OUTPUT_PAIR_CHOICE")), QStringLiteral("1/2"));
     m_testSignalOutputCheck->setChecked(m_config.value(QStringLiteral("TEST_SIGNAL_OUTPUT_CHOICE")) == QStringLiteral("true"));
     m_mediaIdTypeEdit->setText(m_config.value(QStringLiteral("MEDIA_ID_TYPE")));
     m_webVttExtraEdit->setText(m_config.value(QStringLiteral("WEBVTT_EXTRA")));
@@ -2053,6 +2183,7 @@ void MainWindow::syncConfigFromUi() {
     m_config.setValue(QStringLiteral("OUTPUT_SCALING_CHOICE"), m_outputScalingCombo->currentText());
     m_config.setValue(QStringLiteral("OUTPUT_RATE_CONVERSION_CHOICE"), m_outputRateCombo->currentText());
     m_config.setValue(QStringLiteral("OUTPUT_GPU_DECODE_CHOICE"), m_gpuDecodeCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
+    m_config.setValue(QStringLiteral("OUTPUT_PAIR_CHOICE"), m_outputPairCombo->currentText());
     // the shell's own file playback reads FILEPLAY_AUTO_CHOICE: Auto = native
     m_config.setValue(QStringLiteral("FILEPLAY_AUTO_CHOICE"), m_outputStandardCombo->currentIndex() == 0 ? QStringLiteral("true") : QStringLiteral("false"));
     m_config.setValue(QStringLiteral("TEST_SIGNAL_OUTPUT_CHOICE"), m_testSignalOutputCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
@@ -2530,7 +2661,7 @@ void MainWindow::seekToSlider() {
         return;
     }
     QString errorMessage;
-    if (!m_backend.seekFileOutput(m_seekSlider->value() / 10000.0 * duration, &errorMessage)) {
+    if (!m_backend.seekFileOutput(qMin(double(m_seekSlider->value()), duration), &errorMessage)) {
         showError(errorMessage);
         return;
     }
@@ -2631,7 +2762,7 @@ void MainWindow::updateTransportUi() {
     if (!m_timecodeEdit->hasFocus()) {
         m_timecodeEdit->setText(formatTimecode(qRound64(position * fps), nominal));
     }
-    m_positionLabel->setText(QStringLiteral("/ %1").arg(formatTimecode(qRound64(duration * fps), nominal)));
+    m_positionLabel->setText(QStringLiteral("/%1").arg(formatTimecode(qRound64(duration * fps), nominal)));
     m_timecodeEdit->setEnabled(duration > 0);
     // the transport state lives on the play / pause button
     QString playTip = QStringLiteral("Play / Pause (holds the exact frame)");
@@ -2645,7 +2776,8 @@ void MainWindow::updateTransportUi() {
     m_seekSlider->setEnabled(duration > 0);
     if (!m_sliderDragging && duration > 0) {
         m_seekSlider->blockSignals(true);
-        m_seekSlider->setValue(qRound(10000.0 * position / duration));
+        m_seekSlider->setMaximum(int(std::ceil(duration)));
+        m_seekSlider->setValue(int(position));
         m_seekSlider->blockSignals(false);
     }
 }

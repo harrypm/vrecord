@@ -233,6 +233,7 @@ private:
     QComboBox* m_ffplayAspectCombo = nullptr;
     class LevelMeter* m_outputMeter = nullptr;
     QComboBox* m_monitorPairCombo = nullptr;
+    QComboBox* m_outputPairCombo = nullptr;   // file audio pair played to the card's channels 1/2
     class LevelMeter* m_previewMeter = nullptr;
     bool m_outputMirrorsInput = false;
     QComboBox* m_outputStandardCombo = nullptr;

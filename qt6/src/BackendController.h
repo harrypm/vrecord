@@ -116,6 +116,7 @@ private:
         QString fieldOrder;
         bool highBitDepth = false;   // over 8 bits a sample (10-bit HEVC / ProRes / v210 ...)
         bool hasAudio = false;
+        int audioChannels = 0;       // of the first audio stream (the one played out)
     };
 
     bool startShellSession(const QString& mode, const QStringList& arguments, const VrecordConfig& config, QString* errorMessage);
@@ -214,6 +215,7 @@ private:
     VideoMode m_playbackMode;         // what goes to the card
     QString m_playbackFilter;         // conform chain (may be empty)
     bool m_playbackGpuDecode = true;  // -hwaccel first, software decode as the fallback attempt
+    QString m_playbackAudioFilter;    // the file pair sent to card channels 1/2 (empty: stereo as is)
     int m_previewWidth = 0;
     int m_previewHeight = 0;
     int m_playbackDelayFrames = 0;

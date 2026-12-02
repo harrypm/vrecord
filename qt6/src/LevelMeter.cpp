@@ -124,7 +124,8 @@ void LevelMeter::paintEvent(QPaintEvent*) {
     const QRect area = rect().adjusted(scaleW, 4 + titleH, -2, -labelH - 4);
     if (!m_title.isEmpty()) {
         painter.setPen(palette().color(QPalette::WindowText));
-        painter.drawText(QRect(0, 0, width(), labelH + 2), Qt::AlignCenter, m_title);
+        // over the bars, not the scale: "In" and "Out" sit centred on their meters
+        painter.drawText(QRect(area.left(), 0, area.width(), labelH + 2), Qt::AlignCenter, m_title);
     }
     painter.fillRect(area, QColor(20, 20, 20));
 
