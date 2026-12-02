@@ -48,12 +48,31 @@ QString lockedPatternSize(const QString& pattern) {
     return {};
 }
 
+// EBU Tech 3243 full-field bars (as the shell backend draws them): seven
+// equal stripes, white yellow cyan green magenta red blue, at 75% or 100%
+// amplitude, drawn on black at the target raster
+bool isEbuPattern(const QString& pattern) {
+    return pattern.contains(QStringLiteral("EBU"), Qt::CaseInsensitive);
+}
+
+QString ebuBarsFilter(const QString& pattern) {
+    const QString level = pattern.contains(QStringLiteral("100%")) ? QStringLiteral("FF") : QStringLiteral("BF");
+    const QString off = QStringLiteral("00");
+    const QStringList colors{level + level + level, level + level + off, off + level + level, off + level + off,
+                             level + off + level, level + off + off, off + off + level};
+    QStringList boxes;
+    for (int i = 0; i < colors.size(); ++i) {
+        boxes << QStringLiteral("drawbox=x=iw*%1/7:w=iw*1/7:h=ih:color=0x%2:thickness=fill").arg(i).arg(colors.at(i));
+    }
+    return boxes.join(QLatin1Char(','));
+}
+
 QString testVideoSourceForPattern(const QString& pattern, const VideoMode& mode) {
     // generated at the card mode's raster (cardModeForTestSignal applies the
     // pattern's locked raster when the card can play it)
     const QString size = mode.size();
     const QString rate = mode.rate();
-    if (pattern.contains(QStringLiteral("black"), Qt::CaseInsensitive)) {
+    if (isEbuPattern(pattern) || pattern.contains(QStringLiteral("black"), Qt::CaseInsensitive)) {
         return QStringLiteral("color=c=black:size=%1:rate=%2").arg(size, rate);
     }
     if (pattern.contains(QStringLiteral("white"), Qt::CaseInsensitive)) {
@@ -82,6 +101,9 @@ QStringList videoFilterChainForPattern(const QString& pattern, const VideoMode& 
     // locked HD/UHD patterns output progressive at their specified raster:
     // the shell backend forces TS_FIELD empty for them, so must we
     const bool patternLocked = !lockedPatternSize(pattern).isEmpty();
+    if (isEbuPattern(pattern)) {
+        filters << ebuBarsFilter(pattern);
+    }
     if (!patternLocked && !mode.fieldOrder.isEmpty()) {
         filters << QStringLiteral("setfield=%1").arg(mode.fieldOrder);
     }

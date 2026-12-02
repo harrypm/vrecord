@@ -1064,19 +1064,19 @@ _start_test_signal(){
             # practice's 2020 Y'Cb'Cr values (verified: 75% blue Y=103,
             # white Y=721, 40% gray Y=414 in 10-bit limited)
             TS_VSRC="color=c=black:size=${TS_SIZE_SRC}:rate=${TS_RATE}"
-            TS_VF="${TS_SMPTEHD},scale=out_color_matrix=bt2020nc" ;;
+            TS_VF="${TS_SMPTEHD},scale=out_color_matrix=bt2020" ;;
         "BT.2111 HDR Bars (HLG 1080p)"|"BT.2111 HDR Bars (HLG 2160p)")
             # BT.2100 HLG narrow range over BT.2020: the table code values
             # are the HLG-domain signal levels and pass through unchanged
             _bt_build HLG
             TS_VSRC="color=c=black:size=${TS_SIZE_SRC}:rate=${TS_RATE}"
-            TS_VF="${TS_BT2111},scale=out_color_matrix=bt2020nc" ;;
+            TS_VF="${TS_BT2111},scale=out_color_matrix=bt2020" ;;
         "BT.2111 HDR Bars (PQ 1080p)"|"BT.2111 HDR Bars (PQ 2160p)")
             # BT.2100 PQ narrow range over BT.2020: the table code values
             # are the PQ-domain signal levels and pass through unchanged
             _bt_build PQ
             TS_VSRC="color=c=black:size=${TS_SIZE_SRC}:rate=${TS_RATE}"
-            TS_VF="${TS_BT2111},scale=out_color_matrix=bt2020nc" ;;
+            TS_VF="${TS_BT2111},scale=out_color_matrix=bt2020" ;;
         "FFmpeg Bars")  TS_VSRC="testsrc=rate=${TS_RATE}" ;;
         "Test Pattern") TS_VSRC="testsrc2=rate=${TS_RATE}" ;;
         "RGB Bars")     TS_VSRC="rgbtestsrc=rate=${TS_RATE}" ;;
