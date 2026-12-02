@@ -24,6 +24,8 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
+#include <QFile>
+#include <QHash>
 #include <QFileDialog>
 #include <QFontDatabase>
 #include <QFrame>
@@ -72,6 +74,47 @@
 #include <QProxyStyle>
 
 namespace {
+// One icon set on every platform: Qt's own (the images QCommonStyle ships in
+// QtWidgets), not the platform's - Windows hands out its shell icons and Linux
+// the desktop's icon theme, so the same button looked different on each.
+// Falls back to the style's icon if this Qt lacks an image.
+QIcon builtinIcon(QStyle::StandardPixmap pixmap) {
+    // the step arrows: the plain dark triangle Windows draws, not Qt's green
+    // circled arrow images
+    if (pixmap == QStyle::SP_ArrowLeft || pixmap == QStyle::SP_ArrowRight) {
+        QPixmap image(24, 24);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(13, 13, 13));
+        const bool left = pixmap == QStyle::SP_ArrowLeft;
+        const double tip = left ? 7.5 : 16.5;
+        const double base = left ? 16.5 : 7.5;
+        painter.drawPolygon(QPolygonF{QPointF(tip, 12), QPointF(base, 4), QPointF(base, 20)});
+        return QIcon(image);
+    }
+    static const QHash<int, QStringList> files{
+        {QStyle::SP_BrowserReload, {QStringLiteral("refresh-24"), QStringLiteral("refresh-32")}},
+        {QStyle::SP_DialogSaveButton, {QStringLiteral("standardbutton-save-16"), QStringLiteral("standardbutton-save-32"),
+                                       QStringLiteral("standardbutton-save-128")}},
+        {QStyle::SP_DirOpenIcon, {QStringLiteral("diropen-16"), QStringLiteral("diropen-32"), QStringLiteral("diropen-128")}},
+        {QStyle::SP_MediaPlay, {QStringLiteral("media-play-16"), QStringLiteral("media-play-32")}},
+        {QStyle::SP_MediaPause, {QStringLiteral("media-pause-16"), QStringLiteral("media-pause-32")}},
+        {QStyle::SP_MediaStop, {QStringLiteral("media-stop-16"), QStringLiteral("media-stop-32")}},
+        {QStyle::SP_MediaSkipBackward, {QStringLiteral("media-skip-backward-16"), QStringLiteral("media-skip-backward-32")}},
+        {QStyle::SP_MediaSkipForward, {QStringLiteral("media-skip-forward-16"), QStringLiteral("media-skip-forward-32")}},
+    };
+    QIcon icon;
+    for (const QString& name : files.value(pixmap)) {
+        const QString path = QStringLiteral(":/qt-project.org/styles/commonstyle/images/%1.png").arg(name);
+        if (QFile::exists(path)) {
+            icon.addFile(path);
+        }
+    }
+    return icon.isNull() ? QApplication::style()->standardIcon(pixmap) : icon;
+}
+
 // Fusion with tab labels that are never clipped: at fractional display
 // scaling Fusion sizes tabs a few pixels short and cuts descenders (the g of
 // "Config"); every tab gets at least the font's full height plus padding.
@@ -662,7 +705,7 @@ void MainWindow::startPreviewQuietly() {
 void MainWindow::updatePreviewButton() {
     const bool active = m_backend.isVideoPreviewActive();
     m_previewToggleButton->setText(active ? QStringLiteral("Stop Preview") : QStringLiteral("Start Preview"));
-    m_previewToggleButton->setIcon(QApplication::style()->standardIcon(active ? QStyle::SP_MediaStop : QStyle::SP_MediaPlay));
+    m_previewToggleButton->setIcon(builtinIcon(active ? QStyle::SP_MediaStop : QStyle::SP_MediaPlay));
     m_previewToggleButton->setEnabled(!m_backend.isShellRunning());
 }
 
@@ -827,7 +870,7 @@ QLineEdit* MainWindow::makeLineEdit() {
 
 void MainWindow::buildUi() {
     const auto styleIcon = [](QStyle::StandardPixmap pixmap) {
-        return QApplication::style()->standardIcon(pixmap);
+        return builtinIcon(pixmap);
     };
     const auto logoIcon = [this](const QString& fileName) {
         return QIcon(QDir(m_backend.packageRoot()).filePath(QStringLiteral("Resources/%1").arg(fileName)));
@@ -1543,21 +1586,21 @@ void MainWindow::buildUi() {
     auto* dirBox = new QGroupBox(QStringLiteral("Select a recording directory"), central);
     auto* dirLayout = new QHBoxLayout(dirBox);
     m_dirEdit = makeLineEdit();
-    auto* dirBrowseButton = new QPushButton(QApplication::style()->standardIcon(QStyle::SP_DirOpenIcon), QStringLiteral("Browse..."), dirBox);
+    auto* dirBrowseButton = new QPushButton(builtinIcon(QStyle::SP_DirOpenIcon), QStringLiteral("Browse..."), dirBox);
     dirBrowseButton->setIconSize(QSize(20, 20));
     dirLayout->addWidget(m_dirEdit);
     dirLayout->addWidget(dirBrowseButton);
     auto* logDirBox = new QGroupBox(QStringLiteral("Select a directory for auxiliary files"), central);
     auto* logDirLayout = new QHBoxLayout(logDirBox);
     m_logDirEdit = makeLineEdit();
-    auto* logDirBrowseButton = new QPushButton(QApplication::style()->standardIcon(QStyle::SP_DirOpenIcon), QStringLiteral("Browse..."), logDirBox);
+    auto* logDirBrowseButton = new QPushButton(builtinIcon(QStyle::SP_DirOpenIcon), QStringLiteral("Browse..."), logDirBox);
     logDirBrowseButton->setIconSize(QSize(20, 20));
     logDirLayout->addWidget(m_logDirEdit);
     logDirLayout->addWidget(logDirBrowseButton);
     auto* playFileBox = new QGroupBox(QStringLiteral("Select a file to play to the output device"), central);
     auto* playFileLayout = new QHBoxLayout(playFileBox);
     m_playFileEdit = makeLineEdit();
-    auto* playFileBrowseButton = new QPushButton(QApplication::style()->standardIcon(QStyle::SP_DirOpenIcon), QStringLiteral("Browse..."), playFileBox);
+    auto* playFileBrowseButton = new QPushButton(builtinIcon(QStyle::SP_DirOpenIcon), QStringLiteral("Browse..."), playFileBox);
     playFileBrowseButton->setIconSize(QSize(20, 20));
     playFileLayout->addWidget(m_playFileEdit);
     playFileLayout->addWidget(playFileBrowseButton);
@@ -2796,7 +2839,7 @@ void MainWindow::stepTimecodeEdit(int steps) {
 void MainWindow::updateTransportUi() {
     const bool active = m_backend.isFileOutputActive();
     const bool paused = m_backend.isFileOutputPaused();
-    m_playPauseButton->setIcon(QApplication::style()->standardIcon(active && !paused ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay));
+    m_playPauseButton->setIcon(builtinIcon(active && !paused ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay));
     const double duration = m_backend.fileOutputDurationSeconds();
     const double position = m_backend.fileOutputPositionSeconds();
     const double fps = m_backend.fileOutputFps() > 0 ? m_backend.fileOutputFps() : 25.0;
