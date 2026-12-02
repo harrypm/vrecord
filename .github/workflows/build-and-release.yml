@@ -24,9 +24,9 @@ name: Build and Release
 # without one, generated notes.
 #
 # Release kinds:
-#   v1.0.0 / v2026.11.26-gtk        created as a DRAFT (publish by hand; the
-#                                   Windows updater only offers published,
-#                                   non-pre Qt6 releases)
+#   v1.0.0 / v2026.11.26-gtk        a full (published) release - never a
+#                                   draft: a draft starts no release runs
+#                                   and the updater does not see it
 #   v1.0.0-rc1 / v2026.11.26-rc1-gtk  a '-suffix' before -gtk makes a
 #                                   PRE-RELEASE, published straight away
 #
@@ -37,8 +37,9 @@ name: Build and Release
 # tag v1.0.0 or v2026.11.26-gtk on the commit to release -> Publish): the
 # build runs and uploads its files and notes into that release. Or run
 # manually with create_release + tag_name (a missing tag is created on the
-# commit the run was started from; the release is then created as a draft
-# / pre-release). A manual run without create_release only builds and tests.
+# commit the run was started from; the release is then created published,
+# or as a pre-release for a -suffix tag). A manual run without
+# create_release only builds and tests.
 
 permissions:
   contents: write
@@ -260,9 +261,8 @@ jobs:
           else
             TITLE="Vrecord ${RELEASE_TAG%-gtk} - GTK (Windows, Linux, macOS)"
           fi
-          # screenshots go to the release-assets branch (<tag>/), so the
-          # notes' gallery shows them while the release is still a draft
-          # (a draft's own downloads only resolve once it is published)
+          # screenshots go to the release-assets branch (<tag>/): the notes'
+          # gallery loads them from there
           if ls release/screenshot-*.png > /dev/null 2>&1; then
             if git clone -q --depth 1 --branch release-assets "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}.git" assets 2>/dev/null; then
               :
@@ -292,7 +292,8 @@ jobs:
           else
             echo "no ${NOTES_SRC} - generated notes"
           fi
-          KIND=(--draft)
+          # a full release (never a draft), or a pre-release for a -suffix tag
+          KIND=()
           [ "$PRERELEASE" = "true" ] && KIND=(--prerelease)
           # GitHub's "Latest" release is the Qt6 line's (releases/latest is
           # what pre-1.0 Qt6 copies ask for): a GTK release never takes it
@@ -322,7 +323,7 @@ jobs:
             if [ "$PRERELEASE" = "true" ]; then
               echo "Published as a **pre-release** (the Windows updater does not offer it)."
             else
-              echo "Created as a **draft**: publish it to make it a current release."
+              echo "Published as a full release."
             fi
             echo
             echo "https://github.com/${REPO}/releases/tag/${RELEASE_TAG}"

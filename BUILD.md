@@ -132,8 +132,8 @@ Each line is released on its own, from its own tag.
    - `@DL@` becomes the release's download address, so `[Installer](@DL@/vrecord-qt6_x.y.z_windows_x86_64_setup.exe)` links the file;
    - a line holding only `@SCREENSHOTS@` becomes the screenshot gallery (Qt6).
 
-   Without a notes file, GitHub's generated notes are used. A Qt6 release's screenshots are also pushed to the `release-assets` branch (`<tag>/`). The gallery loads them from there, so it displays while the release is still a draft.
-3. **Publish the release**: on GitHub, *Releases → Draft a new release*, with the tag `v1.1.0` (Qt6) or `v2026.12.01-gtk` (GTK) on the commit to release, then **Publish**. From the command line: `gh release create v1.1.0 --target <commit> --title "Vrecord v1.1.0" --notes "Building..."`.
+   Without a notes file, GitHub's generated notes are used. A Qt6 release's screenshots are also pushed to the `release-assets` branch (`<tag>/`). The gallery loads them from there.
+3. **Publish the release** (a full release, not a draft: a draft starts no release run): on GitHub, *Releases → Draft a new release*, with the tag `v1.1.0` (Qt6) or `v2026.12.01-gtk` (GTK) on the commit to release, then **Publish**. From the command line: `gh release create v1.1.0 --target <commit> --title "Vrecord v1.1.0" --notes "Building..."`.
    - Publishing starts *Build and Release*. It builds and tests Windows, Linux and macOS (including the Apple-silicon builds, which only release runs use), then uploads the files, `SHA256SUMS.txt`, the screenshots and the notes into that release.
    - The tag must match its line's version. Pushing a tag alone builds nothing.
    - A `-suffix` (`v1.1.0-rc1`, `v2026.12.01-rc1-gtk`) is treated as a pre-release.
