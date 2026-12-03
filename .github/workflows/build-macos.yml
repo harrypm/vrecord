@@ -75,6 +75,10 @@ jobs:
           # the GUI's own checks, offscreen, against this checkout as the package
           # (the card checks SKIP: no DeckLink on a runner)
           export QT_QPA_PLATFORM=offscreen VRECORD_SELFTEST_ALLOW_NO_HARDWARE=1 VRECORD_PACKAGE_ROOT="$PWD"
+          # the tools Release_Mac.sh gathered for the bundle (ffmpeg-ma with
+          # avfoundation for the UVC checks), when it got that far
+          TOOLS="$PWD/Release/vrecord_ROOT/usr/local/lib/vrecord/bin"
+          if [ -x "$TOOLS/ffmpeg-ma" ] ; then export PATH="$TOOLS:$PATH" ; echo "tools: $TOOLS" ; fi
           LOGDIR="$HOME/Library/Application Support/vrecord/vrecord-qt6"
           if ./qt6/build/VrecordQt6.app/Contents/MacOS/VrecordQt6 --self-test ; then
             echo "self-test passed" ; grep -c '^PASS' "$LOGDIR/VrecordQt6-selftest.log"

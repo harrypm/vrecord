@@ -3409,14 +3409,24 @@ QStringList MainWindow::runSelfTest() {
         const QString inputName = Uvc::currentApi() == Uvc::Api::DShow ? QStringLiteral("dshow")
                                   : Uvc::currentApi() == Uvc::Api::AvFoundation ? QStringLiteral("avfoundation")
                                                                                  : QStringLiteral("v4l2");
-        const QRegularExpression inputLine(QStringLiteral("^\\s*D\\S*\\s+%1\\s").arg(inputName), QRegularExpression::MultilineOption);
-        const bool hasAlsa = devices.contains(QRegularExpression(QStringLiteral("^\\s*D\\S*\\s+alsa\\s"), QRegularExpression::MultilineOption));
-        check(QStringLiteral("ffmpeg has the %1 capture input for UVC devices").arg(inputName), inputLine.match(devices).hasMatch(),
-              Uvc::currentApi() == Uvc::Api::V4l2 ? QStringLiteral("alsa audio: %1").arg(hasAlsa ? QStringLiteral("yes") : QStringLiteral("NO - only silent tracks"))
-                                                   : QString());
-        check(QStringLiteral("UVC devices listed through %1").arg(Uvc::apiName(Uvc::currentApi())), listed,
-              listed ? QStringLiteral("%1 video (%2), %3 audio").arg(sysVideo.size()).arg(sysNames.join(QStringLiteral(", "))).arg(sysAudio.size())
-                     : listError);
+        // ffmpeg -devices names some inputs with aliases: "video4linux2,v4l2"
+        const auto hasInput = [&devices](const QString& name) {
+            return QRegularExpression(QStringLiteral("^\\s*D\\S*\\s+(?:\\S+,)?%1[\\s,]").arg(name), QRegularExpression::MultilineOption)
+                .match(devices).hasMatch();
+        };
+        if (devices.isEmpty() && qEnvironmentVariableIntValue("VRECORD_SELFTEST_ALLOW_NO_HARDWARE") == 1) {
+            // a source checkout without the package's tools (CI): nothing to ask
+            results << QStringLiteral("SKIP: ffmpeg has the %1 capture input for UVC devices (no ffmpeg-ma found - CI mode)").arg(inputName);
+            results << QStringLiteral("SKIP: UVC devices listed through %1 (no ffmpeg-ma found - CI mode)").arg(Uvc::apiName(Uvc::currentApi()));
+        } else {
+            check(QStringLiteral("ffmpeg has the %1 capture input for UVC devices").arg(inputName), hasInput(inputName),
+                  Uvc::currentApi() == Uvc::Api::V4l2
+                      ? QStringLiteral("alsa audio: %1").arg(hasInput(QStringLiteral("alsa")) ? QStringLiteral("yes") : QStringLiteral("NO - only silent tracks"))
+                      : QString());
+            check(QStringLiteral("UVC devices listed through %1").arg(Uvc::apiName(Uvc::currentApi())), listed,
+                  listed ? QStringLiteral("%1 video (%2), %3 audio").arg(sysVideo.size()).arg(sysNames.join(QStringLiteral(", "))).arg(sysAudio.size())
+                         : listError);
+        }
         check(QStringLiteral("UVC input: DirectShow / V4L2 / AVFoundation listings, mode choices and capture arguments"),
               listsOk && choicesOk && argsOk && platformOk,
               QStringLiteral("lists=%1 choices=%2 args=%3 platform=%4 | %5 | %6 | %7")
