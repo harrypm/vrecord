@@ -63,6 +63,7 @@
 #include <QTime>
 #include <QTimer>
 #include <QPainter>
+#include <QPainterPath>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QThread>
@@ -75,36 +76,88 @@
 #include <QProxyStyle>
 
 namespace {
+// Transport icons in the tbc-tools (tbc-analyse) style: light grey glyphs
+// with a vertical gradient and a dark outline, the same on every platform and
+// readable on the dark and light themes. Drawn on a 48-unit grid at 24 and
+// 48 px so every transport button carries the same weight.
+QIcon transportIcon(QStyle::StandardPixmap pixmap) {
+    enum Part { Bar, Left, Right };
+    QList<QPair<Part, double>> parts;   // glyph pieces and their left edge (48 grid)
+    QList<QRectF> rects;                // square / pause bars / eject base
+    QPolygonF eject;
+    switch (pixmap) {
+    case QStyle::SP_MediaPlay:         parts = {{Right, 15}}; break;
+    case QStyle::SP_MediaPause:        rects = {QRectF(14, 11, 7, 26), QRectF(27, 11, 7, 26)}; break;
+    case QStyle::SP_MediaStop:         rects = {QRectF(12, 12, 24, 24)}; break;
+    case QStyle::SP_ArrowLeft:         parts = {{Left, 12}, {Bar, 31}}; break;            // step back 1
+    case QStyle::SP_ArrowRight:        parts = {{Bar, 12}, {Right, 18}}; break;           // step forward 1
+    case QStyle::SP_MediaSkipBackward: parts = {{Bar, 5}, {Left, 11}, {Left, 25}}; break; // to start / back 100
+    case QStyle::SP_MediaSkipForward:  parts = {{Right, 5}, {Right, 19}, {Bar, 38}}; break;
+    case QStyle::SP_MediaSeekBackward: parts = {{Left, 8}, {Left, 24}}; break;           // rewind
+    case QStyle::SP_MediaSeekForward:  parts = {{Right, 8}, {Right, 24}}; break;         // fast forward
+    case QStyle::SP_CustomBase:                                                         // eject
+        eject = QPolygonF{QPointF(24, 9), QPointF(39, 27), QPointF(9, 27)};
+        rects = {QRectF(9, 31, 30, 6)};
+        break;
+    default:
+        return {};
+    }
+    QIcon icon;
+    for (const int size : {24, 48}) {
+        QPixmap image(size, size);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.scale(size / 48.0, size / 48.0);
+        // the glyphs fill the icon like tbc-analyse's (1.25x about the centre)
+        painter.translate(24, 24);
+        painter.scale(1.25, 1.25);
+        painter.translate(-24, -24);
+        QPainterPath path;
+        for (const auto& part : parts) {
+            const double x = part.second;
+            if (part.first == Bar) {
+                path.addRect(QRectF(x, 11, 5, 26));
+            } else if (part.first == Left) {
+                path.addPolygon(QPolygonF{QPointF(x, 24), QPointF(x + 16, 11), QPointF(x + 16, 37), QPointF(x, 24)});
+            } else {
+                path.addPolygon(QPolygonF{QPointF(x + 16, 24), QPointF(x, 11), QPointF(x, 37), QPointF(x + 16, 24)});
+            }
+        }
+        for (const QRectF& rect : rects) {
+            path.addRect(rect);
+        }
+        if (!eject.isEmpty()) {
+            path.addPolygon(eject + QPolygonF{eject.first()});
+        }
+        path.setFillRule(Qt::WindingFill);
+        QLinearGradient fill(0, 10, 0, 38);
+        fill.setColorAt(0.0, QColor(0xEE, 0xEE, 0xEC));
+        fill.setColorAt(1.0, QColor(0xA8, 0xAB, 0xA4));
+        painter.setPen(QPen(QColor(0x55, 0x57, 0x53), 1.5, Qt::SolidLine, Qt::SquareCap, Qt::RoundJoin));
+        painter.setBrush(fill);
+        painter.drawPath(path.simplified());
+        painter.end();
+        icon.addPixmap(image);
+    }
+    return icon;
+}
+
 // One icon set on every platform: Qt's own (the images QCommonStyle ships in
 // QtWidgets), not the platform's - Windows hands out its shell icons and Linux
 // the desktop's icon theme, so the same button looked different on each.
 // Falls back to the style's icon if this Qt lacks an image.
 QIcon builtinIcon(QStyle::StandardPixmap pixmap) {
-    // the step arrows: the plain dark triangle Windows draws, not Qt's green
-    // circled arrow images
-    if (pixmap == QStyle::SP_ArrowLeft || pixmap == QStyle::SP_ArrowRight) {
-        QPixmap image(24, 24);
-        image.fill(Qt::transparent);
-        QPainter painter(&image);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(13, 13, 13));
-        const bool left = pixmap == QStyle::SP_ArrowLeft;
-        const double tip = left ? 7.5 : 16.5;
-        const double base = left ? 16.5 : 7.5;
-        painter.drawPolygon(QPolygonF{QPointF(tip, 12), QPointF(base, 4), QPointF(base, 20)});
-        return QIcon(image);
+    // the transport set: drawn, in the tbc-tools look
+    const QIcon transport = transportIcon(pixmap);
+    if (!transport.isNull()) {
+        return transport;
     }
     static const QHash<int, QStringList> files{
         {QStyle::SP_BrowserReload, {QStringLiteral("refresh-24"), QStringLiteral("refresh-32")}},
         {QStyle::SP_DialogSaveButton, {QStringLiteral("standardbutton-save-16"), QStringLiteral("standardbutton-save-32"),
                                        QStringLiteral("standardbutton-save-128")}},
         {QStyle::SP_DirOpenIcon, {QStringLiteral("diropen-16"), QStringLiteral("diropen-32"), QStringLiteral("diropen-128")}},
-        {QStyle::SP_MediaPlay, {QStringLiteral("media-play-16"), QStringLiteral("media-play-32")}},
-        {QStyle::SP_MediaPause, {QStringLiteral("media-pause-16"), QStringLiteral("media-pause-32")}},
-        {QStyle::SP_MediaStop, {QStringLiteral("media-stop-16"), QStringLiteral("media-stop-32")}},
-        {QStyle::SP_MediaSkipBackward, {QStringLiteral("media-skip-backward-16"), QStringLiteral("media-skip-backward-32")}},
-        {QStyle::SP_MediaSkipForward, {QStringLiteral("media-skip-forward-16"), QStringLiteral("media-skip-forward-32")}},
     };
     QIcon icon;
     for (const QString& name : files.value(pixmap)) {
@@ -997,36 +1050,24 @@ void MainWindow::buildUi() {
                                                          "Polls the deck state and timecode twice a second while on.")
                                         : QStringLiteral("deckcontrol is not installed in the package bin folder."));
     m_deckControlToggle->setEnabled(m_deckControl->isAvailable());
-    // eject has no standard icon: a triangle over a bar, in the button text colour
-    const auto ejectIcon = [this]() {
-        QPixmap pixmap(24, 24);
-        pixmap.fill(Qt::transparent);
-        QPainter painter(&pixmap);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(palette().color(QPalette::ButtonText));
-        painter.drawPolygon(QPolygonF{QPointF(12, 4), QPointF(21, 14), QPointF(3, 14)});
-        painter.drawRect(QRectF(3, 17, 18, 3));
-        return QIcon(pixmap);
-    };
     auto* deckButtonRow = new QHBoxLayout();
     deckButtonRow->setSpacing(4);
     deckButtonRow->addWidget(m_deckControlToggle);
     deckButtonRow->addSpacing(8);
     const QList<QPair<QString, QPair<QStyle::StandardPixmap, QString>>> deckVerbs{
         {QStringLiteral("rewind"), {QStyle::SP_MediaSeekBackward, QStringLiteral("Rewind")}},
-        {QStringLiteral("stepback"), {QStyle::SP_MediaSkipBackward, QStringLiteral("Step back")}},
+        {QStringLiteral("stepback"), {QStyle::SP_ArrowLeft, QStringLiteral("Step back")}},
         {QStringLiteral("play"), {QStyle::SP_MediaPlay, QStringLiteral("Play")}},
         {QStringLiteral("stop"), {QStyle::SP_MediaStop, QStringLiteral("Stop")}},
-        {QStringLiteral("stepforward"), {QStyle::SP_MediaSkipForward, QStringLiteral("Step forward")}},
+        {QStringLiteral("stepforward"), {QStyle::SP_ArrowRight, QStringLiteral("Step forward")}},
         {QStringLiteral("fastforward"), {QStyle::SP_MediaSeekForward, QStringLiteral("Fast forward")}},
         {QStringLiteral("eject"), {QStyle::SP_CustomBase, QStringLiteral("Eject")}},
     };
     for (const auto& verb : deckVerbs) {
         // icon only (the name is the tooltip), the size of the playout transport
-        const QIcon icon = verb.first == QStringLiteral("eject") ? ejectIcon() : styleIcon(verb.second.first);
+        const QIcon icon = styleIcon(verb.second.first);   // eject: SP_CustomBase, drawn by transportIcon
         auto* button = new QPushButton(icon, QString(), rs422Box);
-        button->setIconSize(QSize(20, 20));
+        button->setIconSize(QSize(24, 24));
         button->setFixedSize(40, 30);
         button->setToolTip(QStringLiteral("Deck: %1").arg(verb.second.second));
         button->setAccessibleName(verb.second.second);
@@ -1043,16 +1084,26 @@ void MainWindow::buildUi() {
     auto* deckReadout = new QFormLayout();
     m_deckStateLabel = new QLabel(m_deckControl->isAvailable() ? QStringLiteral("disabled") : QStringLiteral("deckcontrol not installed"), rs422Box);
     m_deckStateLabel->setWordWrap(true);
-    m_deckTimecodeLabel = new QLabel(QStringLiteral("--:--:--:--"), rs422Box);
+    // the deck timecode in the same readout as the output counter: a sunken
+    // base-coloured panel, the counter's monospace face and size (set once
+    // the counter font is sized, below), the transport button height
+    auto* deckTimecodePanel = new QFrame(rs422Box);
+    deckTimecodePanel->setFrameShape(QFrame::StyledPanel);
+    deckTimecodePanel->setFrameShadow(QFrame::Sunken);
+    deckTimecodePanel->setBackgroundRole(QPalette::Base);
+    deckTimecodePanel->setAutoFillBackground(true);
+    m_deckTimecodeLabel = new QLabel(QStringLiteral("--:--:--:--"), deckTimecodePanel);
+    m_deckTimecodeLabel->setAlignment(Qt::AlignCenter);
     {
-        QFont mono(QStringLiteral("Consolas"));
-        mono.setStyleHint(QFont::Monospace);
-        mono.setPointSize(mono.pointSize() + 3);
-        mono.setBold(true);
-        m_deckTimecodeLabel->setFont(mono);
+        auto* panelLayout = new QHBoxLayout(deckTimecodePanel);
+        panelLayout->setContentsMargins(3, 0, 3, 0);
+        panelLayout->addWidget(m_deckTimecodeLabel, 0, Qt::AlignVCenter);
     }
+    auto* deckTimecodeRow = new QHBoxLayout();
+    deckTimecodeRow->addWidget(deckTimecodePanel);
+    deckTimecodeRow->addStretch(1);
     deckReadout->addRow(QStringLiteral("Status"), m_deckStateLabel);
-    deckReadout->addRow(QStringLiteral("Timecode"), m_deckTimecodeLabel);
+    deckReadout->addRow(QStringLiteral("Timecode"), deckTimecodeRow);
     rs422Layout->addLayout(deckReadout);
     auto* scanRow = new QHBoxLayout();
     m_timecodeScanButton = new QPushButton(QStringLiteral("Scan timecode types"), rs422Box);
@@ -1365,7 +1416,7 @@ void MainWindow::buildUi() {
     m_outputView = new VideoView(outputDeviceBox);
     m_outputView->clearFrame(QStringLiteral("No hardware output running"));
     // icon only (the name is the tooltip), the size of the Deck Control transport
-    const QSize transportIconSize(20, 20);
+    const QSize transportIconSize(24, 24);
     const QSize transportButtonSize(40, 30);
     m_playPauseButton = new QPushButton(styleIcon(QStyle::SP_MediaPlay), QString(), outputDeviceBox);
     m_playPauseButton->setToolTip(QStringLiteral("Play / Pause (holds the exact frame)"));
@@ -1406,7 +1457,7 @@ void MainWindow::buildUi() {
     // transport button height; the digits get the largest font that still
     // fits in it, with only a thin edit outline around them
     const QString positionText = QStringLiteral("00:00:00:00");
-    const QString durationText = QStringLiteral("/00:00:00:00");
+    const QString durationText = QStringLiteral("/ 00:00:00:00");
     const int counterMargin = 3;    // panel layout: left / right
     const int counterSpacing = 2;
     const int editChrome = 6;       // edit border + padding + style frame
@@ -1455,15 +1506,14 @@ void MainWindow::buildUi() {
     m_timecodeSeekTimer->setSingleShot(true);
     m_timecodeSeekTimer->setInterval(250);
     // the duration: same face and size, dimmed, on the same baseline
-    m_positionLabel = new QLabel(QStringLiteral("/00:00:00:00"), m_counterPanel);
+    m_positionLabel = new QLabel(durationText, m_counterPanel);
     m_positionLabel->setFont(durationFont);
     m_positionLabel->setFixedWidth(QFontMetrics(durationFont).horizontalAdvance(durationText));
     m_positionLabel->setToolTip(QStringLiteral("Duration"));
-    {
-        QPalette dim = m_positionLabel->palette();
-        dim.setColor(QPalette::WindowText, dim.color(QPalette::PlaceholderText));
-        m_positionLabel->setPalette(dim);
-    }
+    // the deck timecode readout: the same face and size, the same box height
+    m_deckTimecodeLabel->setFont(counterFont);
+    m_deckTimecodeLabel->setFixedWidth(counterMetrics.horizontalAdvance(positionText) + editChrome);
+    m_deckTimecodeLabel->parentWidget()->setFixedHeight(counterBoxHeight);
     m_previewToggleButton = new QPushButton(styleIcon(QStyle::SP_MediaPlay), QStringLiteral("Start Preview"), livePreviewBox);
     m_previewToggleButton->setIconSize(QSize(20, 20));
     m_activityText = new QPlainTextEdit(livePreviewBox);
@@ -3088,7 +3138,7 @@ void MainWindow::updateTransportUi() {
     if (!m_timecodeEdit->hasFocus()) {
         m_timecodeEdit->setText(formatTimecode(qRound64(position * fps), nominal));
     }
-    m_positionLabel->setText(QStringLiteral("/%1").arg(formatTimecode(qRound64(duration * fps), nominal)));
+    m_positionLabel->setText(QStringLiteral("/ %1").arg(formatTimecode(qRound64(duration * fps), nominal)));
     m_timecodeEdit->setEnabled(duration > 0);
     // the transport state lives on the play / pause button
     QString playTip = QStringLiteral("Play / Pause (holds the exact frame)");
