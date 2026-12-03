@@ -22,6 +22,8 @@ public:
     ~BackendController() override;
 
     QString packageRoot() const;
+    QString ffmpegExecutable() const { return ffmpegPath(); }
+    QString ffprobeExecutable() const { return ffprobePath(); }
     bool saveConfig(const VrecordConfig& config, QString* errorMessage = nullptr) const;
 
     // GUI mode: outputs run as managed processes that also feed the output
@@ -30,6 +32,11 @@ public:
     void setManagedOutputs(bool managed) { m_managedOutputs = managed; }
 
     static void setTestMode(bool enabled);
+    // extra vrecord options for every Record / Passthrough / Audio Check
+    // session (the command line's --test-signal passes -s: the shell's
+    // built-in test signal instead of a capture device)
+    static void setSessionArguments(const QStringList& arguments);
+    static QStringList sessionArguments();
     static bool testMode();
     static QStringList capturedCommands();
     static void clearCaptured();
@@ -103,6 +110,9 @@ signals:
     // the live PAL input carries widescreen signalling (WSS): "16/9" or
     // "4/3" (steady for a few reads), with the WSS group in words
     void inputAspectDetected(const QString& aspect, const QString& detail);
+    // UVC preview of an SD raster: the field order the picture shows (idet
+    // single-frame votes): "tff", "bff" or "prog", once it is clear
+    void uvcFieldOrderDetected(const QString& order, const QString& detail);
     // live input audio levels (dBFS per channel) from the preview / monitor
     void inputAudioLevels(const QVector<float>& peakDb, const QVector<float>& rmsDb);
     // what goes to the card: playout / held frame / test signal audio
@@ -190,6 +200,14 @@ private:
     QString m_wssReported;
     VrecordConfig m_previewConfig;
     QTimer* m_inputModeTimer = nullptr;
+    // UVC field order: idet's per-frame verdicts in a file, read once a second
+    void readFieldVotes();
+    QTimer* m_idetTimer = nullptr;
+    QString m_idetPath;
+    qint64 m_idetOffset = 0;
+    QByteArray m_idetPartial;
+    QByteArray m_idetVotes;      // the last verdicts: t / b / p (undetermined left out)
+    QString m_idetReported;
     // in-pane session monitor
     class PipeFeed* m_monitorFeed = nullptr;
     QTimer* m_monitorLevelsTimer = nullptr;

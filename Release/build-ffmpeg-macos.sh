@@ -9,11 +9,11 @@
 # without AVFoundation), this one has the macOS capture frameworks:
 # AVFoundation (UVC / USB capture devices), AudioToolbox, VideoToolbox - next
 # to DeckLink, drawtext (FreeType + HarfBuzz + FriBidi), SDL2 for ffplay,
-# libx264 / libopenh264 and libopus.
+# libx264 / libopenh264, libopus and libopenjpeg (JPEG 2000).
 #
 # Self-contained: libav* are static; HarfBuzz is built static (minimal: no
 # GLib / ICU / Cairo); the Homebrew libraries it still links (FreeType, SDL2,
-# x264, openh264, opus, fribidi, libpng, brotli ...) are copied into lib/ and
+# x264, openh264, opus, openjpeg, fribidi, libpng, brotli ...) are copied into lib/ and
 # relinked to @loader_path/../lib by dylibbundler, then ad-hoc signed. The
 # result needs no Homebrew at runtime.
 #
@@ -22,7 +22,7 @@
 #       bin/ffmpeg-ma bin/ffplay-ma bin/ffprobe-ma  lib/*.dylib  BUILDINFO
 #
 # Build tools / libraries (CI installs them):
-#   brew install pkg-config nasm meson ninja sdl2 freetype fribidi x264 openh264 opus dylibbundler
+#   brew install pkg-config nasm meson ninja sdl2 freetype fribidi x264 openh264 opus openjpeg dylibbundler
 #
 # Every download is pinned by sha256; VRECORD_BUILD/downloads keeps them.
 set -euo pipefail
@@ -117,6 +117,7 @@ export PKG_CONFIG_PATH="$WORK/deps/lib/pkgconfig:$BREW/lib/pkgconfig:$BREW/opt/l
     --enable-libharfbuzz \
     --enable-libfribidi \
     --enable-libopus \
+    --enable-libopenjpeg \
     || { tail -40 ffbuild/config.log ; exit 1 ; }
 step "make"
 # macOS file systems ignore case and FFmpeg compiles with -I. : the C++

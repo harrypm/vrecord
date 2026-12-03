@@ -11,7 +11,7 @@
 # drawtext needs freetype + harfbuzz (FFmpeg 6.1+): without them every
 # playback view that labels or numbers its scopes fails or loses its text.
 # Needed packages: mingw-w64-ucrt-x86_64-{freetype,harfbuzz,fontconfig,
-# fribidi,SDL2,x264,openh264}.
+# fribidi,SDL2,x264,openh264,opus,openjpeg2}.
 #
 # The installed bin/ffmpeg.exe, ffplay.exe and ffprobe.exe are shipped renamed
 # to ffmpeg-ma.exe / ffplay-ma.exe / ffprobe-ma.exe (build-windows-portable.sh
@@ -28,6 +28,13 @@ if pkg-config --exists opus 2>/dev/null ; then
     EXTRA_LIBS+=(--enable-libopus)
 else
     echo "note: opus (pkg-config) not found - building without libopus"
+fi
+# JPEG 2000 recording: libopenjpeg (pacman -S mingw-w64-ucrt-x86_64-openjpeg2;
+# CI installs it), otherwise vrecord falls back to ffmpeg's own jpeg2000 encoder
+if pkg-config --exists libopenjp2 2>/dev/null ; then
+    EXTRA_LIBS+=(--enable-libopenjpeg)
+else
+    echo "note: libopenjp2 (pkg-config) not found - building without libopenjpeg"
 fi
 ./configure \
     --prefix="$B/ffmpeg-install" \

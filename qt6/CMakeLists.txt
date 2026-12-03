@@ -96,6 +96,7 @@ endif()
 add_executable(VrecordQt6 WIN32 MACOSX_BUNDLE
   src/main.cpp
   src/MainWindow.cpp
+  src/MainWindowCli.cpp
   src/VideoView.cpp
   src/LevelMeter.cpp
   src/UvcControls.cpp

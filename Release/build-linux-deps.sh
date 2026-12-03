@@ -10,7 +10,7 @@
 #                       set (pinned, the same as Windows / macOS:
 #                       Release/vendor/ffmpeg-ma) + vrecord's DeckLink patch;
 #                       DeckLink (pinned MediaArea headers), drawtext, SDL2
-#                       (ffplay), x264 / openh264 / opus when present, VAAPI /
+#                       (ffplay), x264 / openh264 / opus / OpenJPEG, VAAPI /
 #                       VDPAU / NVDEC (vendored nv-codec-headers) for GPU decode,
 #                       ALSA / PulseAudio / V4L2 capture. libav* static.
 #   gtkdialog           0.8.5e (as the amiaos formula, GTK2)
@@ -45,7 +45,7 @@
 #
 # Build packages (Ubuntu / Debian; CI installs them):
 #   build-essential nasm pkg-config autoconf automake libtool bison flex
-#   libsdl2-dev libx264-dev libopenh264-dev libopus-dev libfreetype-dev
+#   libsdl2-dev libx264-dev libopenh264-dev libopus-dev libopenjp2-7-dev libfreetype-dev
 #   libharfbuzz-dev libfribidi-dev libass-dev libva-dev libvdpau-dev
 #   libasound2-dev libpulse-dev libgtk2.0-dev libavc1394-dev libiec61883-dev
 #   libraw1394-dev zlib1g-dev squashfs-tools libxml2-dev libxslt1-dev
@@ -126,7 +126,7 @@ if [[ ! -x "$OUT/bin/ffmpeg-ma" ]] || [[ ! -x "$OUT/bin/mpv" && ! -f "$FFLIBS/li
     step "configure"
     export PKG_CONFIG_PATH="$WORK/deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
     OPTIONAL=()
-    for lib in x264:libx264 openh264:libopenh264 opus:libopus libass:libass ; do
+    for lib in x264:libx264 openh264:libopenh264 opus:libopus libopenjp2:libopenjpeg libass:libass ; do
         if pkg-config --exists "${lib%%:*}" ; then
             OPTIONAL+=("--enable-${lib##*:}")
         else
@@ -419,6 +419,13 @@ for need in decklink v4l2 alsa pulse ; do
     [[ "$DEVICES" =~ [[:space:],]${need}[[:space:]] ]] && echo "ok  device $need" || fail "no $need device"
 done
 [[ "$FILTERS" == *" drawtext "* ]] && echo "ok  drawtext" || fail "no drawtext"
+# every encoder vrecord records with (VrecordOptions: video / audio codecs,
+# the MP4 access copy, the QCTools thumbnails)
+ENCODERS="$("$OUT/bin/ffmpeg-ma" -hide_banner -encoders 2>&1)"
+for enc in v210 rawvideo ffv1 libopenjpeg prores_ks libopenh264 libx264 ffvhuff mjpeg \
+           pcm_s24le pcm_s16le flac aac libopus ; do
+    [[ "$ENCODERS" =~ [[:space:]]${enc}[[:space:]] ]] && echo "ok  encoder $enc" || fail "no $enc encoder"
+done
 for hw in vaapi vdpau cuda ; do
     [[ "$HWACCELS" == *"$hw"* ]] && echo "ok  hwaccel $hw" || fail "no $hw hwaccel"
 done

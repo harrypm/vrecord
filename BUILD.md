@@ -104,6 +104,13 @@ One script builds, self-tests and packages the Qt6 frontend on a Linux machine:
 
 It runs the same steps as CI. It builds against the system Qt 6 (`qt6-base-dev`), or against `QT_ROOT_DIR=<prefix>` (CI uses Qt 6.8.3 from aqt), keeping Homebrew off the build PATH. It runs the GUI self-test, packages the self-contained AppImage and `.deb` (`Release/build-qt6-linux.sh`: backend, tools and Qt bundled), and self-tests both packages from a clean environment. `NO_PACKAGE=1` stops after the build; `NO_APPIMAGE=1` / `NO_DEB=1` skip one package. The packages require this machine's glibc, so build on the oldest distribution you support. Run the build from the checkout with `VRECORD_PACKAGE_ROOT=$PWD qt6/build/VrecordQt6`.
 
+The command line (`qt6/CLI.md`) runs everything the GUI can do, by name, and records end to end without hardware:
+
+```
+VRECORD_PACKAGE_ROOT=$PWD PATH=$HOME/vrecord-build/linux-deps/bin:$PATH \
+  qt6/build/VrecordQt6 --cli --test-signal --report matrix.json matrix 2
+```
+
 Every tool in the Qt6 packages is vendored: `Release/build-linux-deps.sh` builds it from a sha256-pinned source, or unpacks a pinned upstream binary, into `~/vrecord-build/linux-deps`. Neither Homebrew nor apt supplies any shipped binary; apt provides only the build packages listed at the top of the script. Each tool is built once and then cached, and CI caches the folder keyed on the script and `Release/vendor/**`.
 
 | Tool | Version | Source |

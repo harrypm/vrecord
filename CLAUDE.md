@@ -20,3 +20,13 @@ The Qt6 packages (Windows, macOS, Linux) are **complete and self-contained**.
 
 - Linux, local: `Release/build-linux-local.sh` (Linux only). It builds the vendored tools (cached), then qt6/, then the AppImage and .deb, and self-tests all three.
 - Details per platform: BUILD.md.
+
+## GUI and command line in parity
+
+The Qt6 frontend's command line (`VrecordQt6 --cli`, `qt6/CLI.md`) drives the same window as the GUI, so they cannot differ.
+
+- **Every setting** the GUI writes has a command-line name: an entry in `MainWindow::cliSettings()` that binds the key to its control.
+- **Every button** carries a `cliAction` property naming the command that does the same, and that command calls the same slot.
+- **A new control** gets both, in the same change. The self-test fails ("Command line parity") on any control without one.
+- **End-to-end tests** of a change run through the command line: `--test-signal` records without hardware, and `matrix` / `run` verify the files.
+

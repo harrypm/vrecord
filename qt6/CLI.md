@@ -1,0 +1,134 @@
+# Vrecord Qt6 command line
+
+`VrecordQt6 --cli` runs the Qt6 frontend without a visible window and drives it by name. It builds the same window the GUI shows, offscreen:
+
+- **Settings** are applied by operating their control (combo box, check box, text box, input radio). The GUI's rules apply: a codec the container cannot hold is refused with the GUI's reason, and a disabled control cannot be set.
+- **Actions** call the slot their button calls. Record runs the same backend command, with the same validation and error handling.
+
+The GUI and the command line therefore cannot drift apart. The self-test checks this: every control in the window must have a setting name or an action name (`VrecordQt6 --cli parity` lists any that do not).
+
+## Usage
+
+```
+VrecordQt6 --cli [options] COMMAND [ARGS] [; COMMAND [ARGS] ...]
+```
+
+From a checkout, point it at the checkout and the vendored tools:
+
+```
+VRECORD_PACKAGE_ROOT=$PWD PATH=$HOME/vrecord-build/linux-deps/bin:$PATH qt6/build/VrecordQt6 --cli help
+```
+
+From a package, run the packaged binary the same way (the AppImage takes the same arguments).
+
+### Options
+
+| Option | Effect |
+|---|---|
+| `--config FILE` | Settings file. Default: the GUI's `~/.vrecord.conf`. |
+| `--scratch` | Work on a copy of the settings. Nothing is saved back, and recordings go to a new folder under the state directory (`cli-output/`) unless `--set DIR=...` names one. |
+| `--set KEY=VALUE` | A setting, applied through its control before the commands run. Repeatable. |
+| `--test-signal` | Sessions record the backend's built-in test signal (bars and tone on 8 channels) instead of a capture device. Needs no hardware. Implies `--scratch`. |
+| `--monitor` | Show the session monitor. By default there is none, and a session ends on its recording time or when the command line stops it. |
+| `--show` | Show the window while the commands run. |
+| `--report FILE` | Write a JSON report of every step, its checks and the files it produced. |
+| `--clean` | Delete a scratch run's recording folder when every step passed. A failing run keeps its files. |
+| `--verbose` | Print the activity log as it happens. |
+
+`run` and `matrix` also imply `--scratch`, so automated runs never change the user's settings or write into their recording folder.
+
+The exit code is 0 when every step passed and 1 otherwise. Options are parsed before the first command; `;` (quoted or escaped in the shell) separates commands that run in the same window, in order.
+
+### Commands
+
+| Command | GUI equivalent | Notes |
+|---|---|---|
+| `settings [KEY...]` | every control | Value of each setting, and the values the GUI offers right now (unavailable ones marked). |
+| `get KEY` | | One value. |
+| `set KEY=VALUE...` | the controls | Refused exactly where the GUI refuses. |
+| `save` | Save Settings | |
+| `summary` | Summary and Validation panels | Fails when validation reports an error. |
+| `devices` | Refresh Devices | DeckLink devices. |
+| `uvc-devices` | UVC tab refresh | Devices and the chosen device's modes. |
+| `uvc-controls [NAME=VALUE...]` | UVC device controls | List, or set by name (`brightness=140`, `input=Composite`, `standard=NTSC-M`). |
+| `uvc-reset` | Defaults | |
+| `record [SECONDS]` | Record | Records for SECONDS (or the configured recording time), then checks the result. |
+| `passthrough SECONDS` | Passthrough | Stopped after SECONDS, as closing its window does. |
+| `audio-check SECONDS` | Audio Check | Same. |
+| `preview SECONDS` | Start Preview | Fails when no frame arrives. |
+| `play-file [FILE] [SECONDS]` | Play File to Output | |
+| `pause` | play / pause | |
+| `step FRAMES` | step buttons | `-100`, `-1`, `1`, `100`, or any count. |
+| `seek TIMECODE` | timecode box | |
+| `stop-output` | Stop Output | |
+| `test-signal on\|off` | Test signal output | |
+| `apply-connector` | Video Output connector | |
+| `deck VERB [PARAM]` | RS-422 deck buttons | `play`, `stop`, `rewind`, `fastforward`, `stepforward`, `stepback`, `eject`, `gototimecode TC`. |
+| `timecode-scan` | Scan timecode types | |
+| `components` | Config tab indicator lights | Fails when a required tool is missing. |
+| `update-check` / `update-install` | Check for updates / Install and restart | |
+| `wait SECONDS` | | For plans. |
+| `run PLAN.json` | | A plan of steps, repeated for load tests. |
+| `matrix [SECONDS]` | | Records every video codec, container and audio codec combination the GUI offers. |
+| `parity` | | GUI controls without a command-line name. |
+
+Settings outside the backend's config file have their own names: `UVC_FOLLOW_SIGNAL`, `DECK_CONTROL`, `UPDATE_MODE`. `DURATION` takes `H:M:S` or seconds.
+
+## What a recording is checked for
+
+After `record`, the step passes only when all of these hold:
+
+- the backend exited with status 0;
+- the file exists, in the container chosen, with the chosen video codec (v210 or 8-bit uncompressed by bit depth) and audio codec (24- or 16-bit PCM by bit depth);
+- its duration is within one second of the recording time;
+- the whole file decodes without an error;
+- the side files that were chosen exist: the access MP4 (which also has to decode), the framemd5 and the QCTools report.
+
+The report lists every check, the probe results and every file the session wrote.
+
+## Examples
+
+Record ten seconds of the test signal as ProRes in QuickTime, and keep the report:
+
+```
+VrecordQt6 --cli --test-signal --report report.json \
+  --set ID=check --set CONTAINER_CHOICE=QuickTime --set VIDEO_CODEC_CHOICE=ProRes record 10
+```
+
+Every codec and container combination, two seconds each:
+
+```
+VrecordQt6 --cli --test-signal --report matrix.json matrix 2
+```
+
+A load test (`qt6/tests/e2e-load.json`: five rounds of recordings, passthrough and audio check):
+
+```
+VrecordQt6 --cli --test-signal --report load.json run qt6/tests/e2e-load.json
+```
+
+A real capture from the DeckLink card, with the user's settings:
+
+```
+VrecordQt6 --cli --set ID=tape042 record 3600
+```
+
+## Plans
+
+A plan is JSON. Each step is a command line, written as a string, an array, or `{"cmd": ..., "args": [...]}`:
+
+```json
+{
+  "repeat": 3,
+  "stopOnFailure": false,
+  "set": {"ID": "soak", "MP4_CHOICE": "true"},
+  "steps": [
+    "set CONTAINER_CHOICE=Matroska VIDEO_CODEC_CHOICE=\"FFV1 version 3\"",
+    "record 30",
+    "passthrough 5",
+    ["wait", "2"]
+  ]
+}
+```
+
+Each `record` step in a plan gets a name of its own (`ID_r001_s002`), because the backend never overwrites a recording.

@@ -464,6 +464,12 @@ _gather_ffmpeg_vars(){
     fi
 }
 
+# the headless "player": reads the monitor pipe and throws it away; the
+# frontend ends a headless session by ending this cat (as closing a window)
+_drain_monitor(){
+    cat > /dev/null
+}
+
 _eia608dump2scc(){
     EIA608DUMP_IN="${1}"
     SCC_OUT="${2}"
@@ -990,7 +996,19 @@ _setup_vrecord_input(){
         AUDIO_INPUT="Test signal: 440Hz"
         GRAB_INPUT+=(-f lavfi -i "${TEST_SIGNAL_CHOICE}")
         GRAB_INPUT+=("${TIME_LIMIT[@]}")
-        GRAB_INPUT+=(-f lavfi -i sine=440:r=48000)
+        # as many channels as the card would capture (2, 8 or 16), so every
+        # channel mapping has its channels 3 & 4: 440 Hz on each, one octave
+        # up on the even ones (a swapped pair shows in the levels)
+        local SIG_CHANNELS="${DECKLINK_AUDIO_CHANNELS_CHOICE:-8}"
+        case "${SIG_CHANNELS}" in
+            2|16) ;;
+            *) SIG_CHANNELS=8 ;;
+        esac
+        local SIG_PAN="" SIG_C
+        for (( SIG_C=0; SIG_C<SIG_CHANNELS; SIG_C++ )) ; do
+            SIG_PAN+="|c${SIG_C}=c$(( SIG_C % 2 ))"
+        done
+        GRAB_INPUT+=(-f lavfi -i "sine=f=440:r=48000[a0];sine=f=880:r=48000[a1];[a0][a1]amerge=inputs=2,pan=${SIG_CHANNELS}c${SIG_PAN}[out0]")
         GRAB_INPUT+=(-pix_fmt:v:0 yuv422p10le)
         AUDIOMAP=$(sed "s/0:a:0/1:a:0/g" <<< "$AUDIOMAP")
     elif [[ "${DEVICE_INPUT_CHOICE}" = 0 ]] ; then
@@ -1218,6 +1236,11 @@ _setup_vrecord_process(){
             if [[ "${MP4_CHOICE}" = "true" ]] ; then
                 MP4_V_IDX="${VIDEO_STREAM_IDX}"
                 MP4NAME="${DIR}/${FULL_OUTPUT_ID}.mp4"
+                # an MP4 recording has that name itself: the access copy
+                # must not overwrite it
+                if [[ "${EXTENSION}" = "mp4" ]] ; then
+                    MP4NAME="${DIR}/${FULL_OUTPUT_ID}_access.mp4"
+                fi
                 MP4_V_PADNAME="MP4_V"
                 SPLIT_PADS+=("${MP4_V_PADNAME}")
                 RECORD_COMMAND_MP4_FILTER=";[MP4_V]${RECORDINGFILTER_MP4#,},bwdif=send_frame,setparams=range=${SET_RANGE}:color_primaries=${SET_COLOR_PRIMARIES}:color_trc=${SET_COLOR_TRC}:colorspace=${SET_COLORSPACE}[${MP4_V_PADNAME}]"
@@ -1447,7 +1470,9 @@ _setup_vrecord_process(){
         PLAYER_COMMAND=("${FFPLAY_BIN}" "${FFPLAY_OPTIONS[@]}")
     fi
     if [[ "${VRECORD_HEADLESS}" = "1" ]] ; then
-        PLAYER_COMMAND=(cat)
+        # drain the monitor stream into nothing (not into stdout: that is
+        # the frontend's backend log)
+        PLAYER_COMMAND=(_drain_monitor)
     elif [[ -n "${VRECORD_MONITOR_PIPE}" ]] ; then
         # Qt frontend monitor: raw BGRA frames (VRECORD_MONITOR_SIZE, WxH) into
         # its named pipe, and live per-channel levels into VRECORD_MONITOR_LEVELS
@@ -3107,8 +3132,14 @@ _lookup_choice(){
             MIDDLEOPTIONS_PRES+=(-c:v:0 ffv1 -level:v:0 3 -g:v:0 1 -slices:v:0 "${FFV1_SLICES}" -slicecrc:v:0 1)
             SUFFIX="_ffv1" ;;
         "JPEG2000")
+            # libopenjpeg (lossless by default) when the ffmpeg has it, else
+            # ffmpeg's own encoder, lossless (5/3 wavelet)
             VIDEOCODECNAME="JPEG2000"
-            MIDDLEOPTIONS_PRES+=(-c:v:0 libopenjpeg)
+            if "${FFMPEG_BIN}" -hide_banner -encoders 2>/dev/null | grep -q " libopenjpeg " ; then
+                MIDDLEOPTIONS_PRES+=(-c:v:0 libopenjpeg)
+            else
+                MIDDLEOPTIONS_PRES+=(-c:v:0 jpeg2000 -pred:v:0 1)
+            fi
             SUFFIX="_j2k" ;;
         "ProRes")
             VIDEOCODECNAME="Apple ProRes 422"
@@ -3121,6 +3152,11 @@ _lookup_choice(){
         "h264")
             VIDEOCODECNAME="H.264"
             MIDDLEOPTIONS_PRES+=(-c:v:0 "${H264_ENCODER}" -pix_fmt:v:0 yuv420p)
+            # Matroska needs the parameter sets in its header (CodecPrivate);
+            # through the tee muxer ffmpeg does not ask the encoder for them
+            if [[ "${CONTAINER_CHOICE}" = "Matroska" ]] ; then
+                MIDDLEOPTIONS_PRES+=(-flags:v:0 +global_header)
+            fi
             SUFFIX="_h264" ;;
         "HuffYUV")
             VIDEOCODECNAME="HuffYUV"
@@ -4960,7 +4996,7 @@ VRECORD_OUTPUT="${DIR}/${FULL_OUTPUT_ID}.${EXTENSION}"
 if [[ -f "${VRECORD_OUTPUT}" ]] ; then
     _report -w "A file called ${VRECORD_OUTPUT} already exists."
     _report -w "Exiting to avoid overwriting that file."
-    exit
+    exit 3
 fi
 
 if [[ -n "${DURATION}" ]] ; then
@@ -5127,6 +5163,16 @@ fi
 
 _mv_tmp_file "${VRECORD_INPUT_TMP}" "${FULL_CAPTURE_LOG}"
 _writeingestlog "datetime_end" "$(_get_iso8601)"
+# ffmpeg failing to write the recording (a header it could not write, an
+# output it could not open) leaves a file that is no recording: say so and
+# exit non-zero. (A non-zero record exit alone is no failure: closing the
+# player ends the capture that way too.)
+if [[ "${P1_ERR}" != "0" && -f "${FULL_CAPTURE_LOG}" ]] && \
+    grep -qE "Could not write header|error writing header|All tee outputs failed|Error opening output" "${FULL_CAPTURE_LOG}" ; then
+    _report -w "The recording could not be written - see ${FULL_CAPTURE_LOG}:"
+    grep -E "Could not write header|error writing header|All tee outputs failed|Error opening output" "${FULL_CAPTURE_LOG}" | head -3 >&2
+    exit 4
+fi
 trap _cleanup SIGHUP SIGINT SIGTERM
 
 if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then

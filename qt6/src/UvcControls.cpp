@@ -77,6 +77,7 @@ UvcControls::UvcControls(QWidget* parent) : QGroupBox(QStringLiteral("Device con
     m_standardCombo->setToolTip(QStringLiteral("The analog video standard. Devices that detect it follow the source on their own;\n"
                                                "a change of line count (PAL <-> NTSC) needs the preview stopped."));
     m_resetButton = new QPushButton(QStringLiteral("Defaults"), this);
+    m_resetButton->setProperty("cliAction", QStringLiteral("uvc-reset"));
     m_resetButton->setToolTip(QStringLiteral("Set every control back to the device's default."));
     top->addWidget(new QLabel(QStringLiteral("Input"), this));
     top->addWidget(m_inputCombo, 1);
@@ -109,6 +110,9 @@ UvcControls::UvcControls(QWidget* parent) : QGroupBox(QStringLiteral("Device con
         refreshValues();
     });
     connect(m_resetButton, &QPushButton::clicked, this, &UvcControls::resetDefaults);
+    m_signalTimer = new QTimer(this);
+    m_signalTimer->setInterval(500);
+    connect(m_signalTimer, &QTimer::timeout, this, &UvcControls::watchStandard);
 
 #ifdef Q_OS_LINUX
     connect(m_inputCombo, qOverload<int>(&QComboBox::activated), this, [this](int index) {
@@ -145,6 +149,12 @@ UvcControls::UvcControls(QWidget* parent) : QGroupBox(QStringLiteral("Device con
             emit message(QStringLiteral("UVC standard %1: %2").arg(m_standardCombo->itemText(index), why));
         } else {
             emit message(QStringLiteral("UVC standard: %1").arg(m_standardCombo->itemText(index)));
+            // a switch to this family later takes the same standard
+            const QString family = (std & V4L2_STD_525_60) && !(std & V4L2_STD_625_50) ? QStringLiteral("std525")
+                                 : (std & V4L2_STD_625_50) && !(std & V4L2_STD_525_60) ? QStringLiteral("std625") : QString();
+            if (!family.isEmpty()) {
+                QSettings().setValue(settingsGroup() + QLatin1Char('/') + family, QVariant::fromValue<qulonglong>(std));
+            }
         }
         refreshStatus();
     });
@@ -175,6 +185,7 @@ void UvcControls::hideEvent(QHideEvent* event) {
 
 void UvcControls::closeDevice() {
     m_timer->stop();
+    m_signalTimer->stop();
 #ifdef Q_OS_LINUX
     if (m_fd >= 0) {
         ::close(m_fd);
@@ -220,6 +231,12 @@ void UvcControls::setDevice(const QString& device) {
     }
     if (isVisible() && !m_device.isEmpty()) {
         m_timer->start();
+    }
+    m_pendingLines = 0;
+    m_reportedLines = 0;
+    m_knownLines = 0;
+    if (!m_device.isEmpty()) {
+        m_signalTimer->start();
     }
 }
 
@@ -657,4 +674,296 @@ void UvcControls::deviceGone() {
     if (isVisible()) {
         m_timer->start();
     }
+}
+
+#ifdef Q_OS_LINUX
+namespace {
+// 525 / 625 for a standard set that is one or the other, else 0
+int linesOf(v4l2_std_id std) {
+    const bool is525 = std & V4L2_STD_525_60;
+    const bool is625 = std & V4L2_STD_625_50;
+    return is525 == is625 ? 0 : (is525 ? 525 : 625);
+}
+}  // namespace
+#endif
+
+int UvcControls::detectedLines() {
+#ifdef Q_OS_LINUX
+    Use use(this);
+    if (!m_present || !use.ok) {
+        return 0;
+    }
+    int current = 0;
+    v4l2_input in{};
+    if (xioctl(m_fd, VIDIOC_G_INPUT, &current) < 0) {
+        return 0;
+    }
+    in.index = __u32(current);
+    if (xioctl(m_fd, VIDIOC_ENUMINPUT, &in) < 0 || !(in.capabilities & V4L2_IN_CAP_STD)
+        || (in.status & (V4L2_IN_ST_NO_POWER | V4L2_IN_ST_NO_SIGNAL | V4L2_IN_ST_NO_H_LOCK | V4L2_IN_ST_NO_SYNC))) {
+        return 0;
+    }
+    v4l2_std_id std = 0;
+    if (xioctl(m_fd, VIDIOC_QUERYSTD, &std) < 0) {
+        return 0;
+    }
+    return linesOf(std);
+#else
+    return 0;
+#endif
+}
+
+int UvcControls::currentLines() {
+#ifdef Q_OS_LINUX
+    Use use(this);
+    v4l2_std_id std = 0;
+    if (!m_present || !use.ok || xioctl(m_fd, VIDIOC_G_STD, &std) < 0) {
+        return 0;
+    }
+    return linesOf(std);
+#else
+    return 0;
+#endif
+}
+
+bool UvcControls::switchStandard(int lines, QString* errorMessage) {
+#ifdef Q_OS_LINUX
+    Use use(this);
+    if (!m_present || !use.ok) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("the device is not available");
+        }
+        return false;
+    }
+    // the standard chosen for this family before, else what the input
+    // carries narrowed to its main system (NTSC-M / PAL / SECAM)
+    v4l2_std_id std = QSettings().value(settingsGroup() + (lines == 525 ? QStringLiteral("/std525") : QStringLiteral("/std625"))).toULongLong();
+    if (linesOf(std) != lines) {
+        v4l2_std_id detected = 0;
+        xioctl(m_fd, VIDIOC_QUERYSTD, &detected);
+        if (lines == 525) {
+            std = (detected & V4L2_STD_NTSC) || !(detected & V4L2_STD_525_60) ? V4L2_STD_NTSC_M : (detected & V4L2_STD_525_60);
+        } else {
+            std = (detected & V4L2_STD_PAL) || !(detected & V4L2_STD_625_50) ? V4L2_STD_PAL
+                : (detected & V4L2_STD_SECAM) ? V4L2_STD_SECAM : (detected & V4L2_STD_625_50);
+        }
+    }
+    if (xioctl(m_fd, VIDIOC_S_STD, &std) < 0) {
+        if (errorMessage) {
+            *errorMessage = QString::fromLocal8Bit(strerror(errno));
+        }
+        return false;
+    }
+    m_reportedLines = lines;
+    m_knownLines = lines;
+    m_pendingLines = 0;
+    refreshStatus();
+    return true;
+#else
+    Q_UNUSED(lines);
+    if (errorMessage) {
+        *errorMessage = QStringLiteral("not supported on this platform");
+    }
+    return false;
+#endif
+}
+
+QString UvcControls::fieldOrder() {
+#ifdef Q_OS_LINUX
+    Use use(this);
+    v4l2_format format{};
+    format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    if (!m_present || !use.ok || xioctl(m_fd, VIDIOC_G_FMT, &format) < 0) {
+        return QString();
+    }
+    switch (format.fmt.pix.field) {
+    case V4L2_FIELD_NONE:
+        return QStringLiteral("prog");
+    case V4L2_FIELD_INTERLACED_TB:
+        return QStringLiteral("tff");
+    case V4L2_FIELD_INTERLACED_BT:
+        return QStringLiteral("bff");
+    case V4L2_FIELD_INTERLACED:
+        // by the V4L2 spec: bottom field first for 525 lines, top for 625
+        return format.fmt.pix.height == 480 || format.fmt.pix.height == 486 ? QStringLiteral("bff") : QStringLiteral("tff");
+    default:
+        return QString();
+    }
+#else
+    return QString();
+#endif
+}
+
+void UvcControls::watchStandard() {
+    if (!m_present) {
+        return;
+    }
+    const int detected = detectedLines();
+    const int current = currentLines();
+    // a driver that follows the source itself (gvusb2 while idle): the
+    // size, rate and preview still have to follow it
+    if (current != 0 && m_knownLines != 0 && current != m_knownLines) {
+        m_knownLines = current;
+        m_pendingLines = 0;
+        m_reportedLines = current;
+        emit inputStandardChanged(current);
+        return;
+    }
+    if (current != 0) {
+        m_knownLines = current;
+    }
+    if (detected == 0 || current == 0 || detected == current) {
+        m_pendingLines = 0;
+        if (detected == current) {
+            m_reportedLines = 0;
+        }
+        return;
+    }
+    // the same other standard twice in a row (about 2 s): a real switch,
+    // not a dropout while a tape winds or a source changes
+    if (detected != m_pendingLines) {
+        m_pendingLines = detected;
+        return;
+    }
+    if (detected != m_reportedLines) {
+        m_reportedLines = detected;
+        emit inputStandardChanged(detected);
+    }
+}
+
+namespace {
+// "White Balance Temperature, Auto" -> "white_balance_temperature_auto"
+QString cliName(const QString& label) {
+    QString name;
+    for (const QChar c : label.toLower()) {
+        if (c.isLetterOrNumber()) {
+            name += c;
+        } else if (!name.isEmpty() && !name.endsWith(QLatin1Char('_'))) {
+            name += QLatin1Char('_');
+        }
+    }
+    while (name.endsWith(QLatin1Char('_'))) {
+        name.chop(1);
+    }
+    return name;
+}
+}  // namespace
+
+QStringList UvcControls::describeControls() {
+    QStringList lines;
+    if (!m_present) {
+        return lines;
+    }
+    const auto comboLine = [](const QString& name, const QComboBox* combo) {
+        QStringList items;
+        for (int i = 0; i < combo->count(); ++i) {
+            items << combo->itemText(i);
+        }
+        return QStringLiteral("%1=%2  (%3)").arg(name, combo->currentText(), items.join(QStringLiteral(" | ")));
+    };
+    if (m_inputCombo->count() > 0) {
+        lines << comboLine(QStringLiteral("input"), m_inputCombo);
+    }
+    if (m_standardCombo->count() > 0) {
+        lines << comboLine(QStringLiteral("standard"), m_standardCombo);
+    }
+#ifdef Q_OS_LINUX
+    Use use(this);
+    for (const Control& control : m_controls) {
+        QString value;
+        if (use.ok && control.type != V4L2_CTRL_TYPE_BUTTON) {
+            v4l2_control c{};
+            c.id = control.id;
+            if (xioctl(m_fd, VIDIOC_G_CTRL, &c) == 0) {
+                value = QString::number(c.value);
+            }
+        }
+        QString range;
+        for (QWidget* w : control.widgets) {
+            if (auto* combo = qobject_cast<QComboBox*>(w)) {
+                QStringList items;
+                for (int i = 0; i < combo->count(); ++i) {
+                    items << QStringLiteral("%1:%2").arg(combo->itemData(i).toInt()).arg(combo->itemText(i));
+                    if (combo->itemData(i).toString() == value) {
+                        value = QStringLiteral("%1 (%2)").arg(value, combo->itemText(i));
+                    }
+                }
+                range = items.join(QStringLiteral(" | "));
+            }
+        }
+        if (range.isEmpty()) {
+            range = control.type == V4L2_CTRL_TYPE_BOOLEAN ? QStringLiteral("0 | 1")
+                  : control.type == V4L2_CTRL_TYPE_BUTTON  ? QStringLiteral("button")
+                  : QStringLiteral("%1..%2 step %3, default %4").arg(control.minimum).arg(control.maximum).arg(control.step).arg(control.defaultValue);
+        }
+        lines << QStringLiteral("%1=%2  (%3%4)").arg(cliName(control.name), value, range, control.readOnly ? QStringLiteral(", read-only") : QString());
+    }
+#endif
+    return lines;
+}
+
+bool UvcControls::setControlByName(const QString& name, const QString& value, QString* errorMessage) {
+    const auto fail = [errorMessage](const QString& text) {
+        if (errorMessage) {
+            *errorMessage = text;
+        }
+        return false;
+    };
+    if (!m_present) {
+        return fail(QStringLiteral("no UVC device is open"));
+    }
+    // input / standard: through their combos, as a click there
+    for (const auto& pseudo : {qMakePair(QStringLiteral("input"), m_inputCombo), qMakePair(QStringLiteral("standard"), m_standardCombo)}) {
+        if (name != pseudo.first) {
+            continue;
+        }
+        QComboBox* combo = pseudo.second;
+        int index = combo->findText(value, Qt::MatchFixedString);
+        if (index < 0) {
+            bool numeric = false;
+            const int n = value.toInt(&numeric);
+            index = numeric && n >= 0 && n < combo->count() ? n : -1;
+        }
+        if (index < 0) {
+            return fail(QStringLiteral("%1 has no entry \"%2\"").arg(name, value));
+        }
+        combo->setCurrentIndex(index);
+        emit combo->activated(index);
+        return true;
+    }
+#ifdef Q_OS_LINUX
+    for (const Control& control : m_controls) {
+        if (cliName(control.name) != name) {
+            continue;
+        }
+        if (control.readOnly) {
+            return fail(QStringLiteral("%1 is read-only").arg(name));
+        }
+        int number = 0;
+        bool ok = false;
+        number = value.toInt(&ok);
+        if (!ok) {
+            // a menu entry by its label
+            for (QWidget* w : control.widgets) {
+                if (auto* combo = qobject_cast<QComboBox*>(w)) {
+                    const int index = combo->findText(value, Qt::MatchFixedString);
+                    if (index >= 0) {
+                        number = combo->itemData(index).toInt();
+                        ok = true;
+                    }
+                }
+            }
+        }
+        if (!ok && control.type != V4L2_CTRL_TYPE_BUTTON) {
+            return fail(QStringLiteral("%1: \"%2\" is not a value").arg(name, value));
+        }
+        if (control.type != V4L2_CTRL_TYPE_BUTTON && control.type != V4L2_CTRL_TYPE_MENU
+            && control.type != V4L2_CTRL_TYPE_INTEGER_MENU && (number < control.minimum || number > control.maximum)) {
+            return fail(QStringLiteral("%1: %2 is outside %3..%4").arg(name).arg(number).arg(control.minimum).arg(control.maximum));
+        }
+        setControl(control.id, control.type == V4L2_CTRL_TYPE_BUTTON ? 1 : number, control.type != V4L2_CTRL_TYPE_BUTTON);
+        return true;
+    }
+#endif
+    return fail(QStringLiteral("no control named %1 (uvc-controls lists them)").arg(name));
 }

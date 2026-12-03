@@ -80,6 +80,17 @@ DEB="Release/artifacts/vrecord-qt6_${VERSION}_linux_$(dpkg --print-architecture)
 if [ -z "${NO_APPIMAGE:-}" ]; then
     selftest "AppImage" "${CLEAN_ENV[@]}" APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" --self-test
 fi
+if [ -z "${NO_APPIMAGE:-}" ]; then
+    # end to end through the command line (qt6/CLI.md): the packaged backend
+    # records the test signal; every file is probed and decoded
+    if "${CLEAN_ENV[@]}" APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" --cli --test-signal --clean --set ID=local-e2e \
+        --set MP4_CHOICE=true --set FRAMEMD5_CHOICE=true record 3 \; passthrough 2 \; audio-check 2 \; parity > /dev/null 2>&1; then
+        echo "AppImage end-to-end (command line): passed"
+    else
+        echo "ERROR: AppImage end-to-end (command line) failed - rerun: $APPIMAGE --cli --test-signal --verbose record 3" >&2
+        exit 1
+    fi
+fi
 if [ -z "${NO_DEB:-}" ]; then
     # unpacked, not installed (no root needed): the same tree /opt/vrecord-qt6 gets
     UNPACK="$(mktemp -d)"

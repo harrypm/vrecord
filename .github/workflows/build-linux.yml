@@ -43,7 +43,7 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
             libxcb-xfixes0 libxcb-xkb1 libwayland-cursor0 libwayland-egl1 \
-            nasm autoconf automake libtool libsdl2-dev libx264-dev libopenh264-dev libopus-dev \
+            nasm autoconf automake libtool libsdl2-dev libx264-dev libopenh264-dev libopus-dev libopenjp2-7-dev \
             libfreetype-dev libharfbuzz-dev libfribidi-dev libass-dev libva-dev libvdpau-dev \
             libasound2-dev libpulse-dev squashfs-tools libxml2-dev libxslt1-dev libgd-dev \
             liblua5.2-dev python3-jinja2 libx11-dev libxext-dev libxv-dev libxrandr-dev \
@@ -222,6 +222,13 @@ jobs:
           env -i HOME="$HOME" QT_QPA_PLATFORM=offscreen VRECORD_SELFTEST_ALLOW_NO_HARDWARE=1 APPIMAGE_EXTRACT_AND_RUN=1 PATH=/usr/bin:/bin \
             "$APP" --self-test || { echo "::error::AppImage: self-test failed"; cat "$LOG"; exit 1; }
           echo "AppImage self-test: $(grep -c '^PASS' "$LOG") passed"
+          # end to end through the command line: the packaged backend records
+          # the test signal, and every file is probed and decoded
+          env -i HOME="$HOME" APPIMAGE_EXTRACT_AND_RUN=1 PATH=/usr/bin:/bin \
+            "$APP" --cli --test-signal --clean --report e2e-report.json --set ID=ci \
+            --set MP4_CHOICE=true --set FRAMEMD5_CHOICE=true \
+            record 3 \; passthrough 2 \; audio-check 2 \; parity \
+            || { echo "::error::AppImage: command-line end-to-end test failed"; cat e2e-report.json; exit 1; }
 
       # two artifacts, so the .deb and the portable AppImage download separately
       - name: Collect artifacts

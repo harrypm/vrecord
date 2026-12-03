@@ -81,11 +81,31 @@ inline QStringList audioBitDepths() {
     return {QStringLiteral("24-bit"), QStringLiteral("16-bit")};
 }
 
-// containers that can carry the codec (ffmpeg muxes Opus only into Matroska
-// and MP4)
+// containers that can carry the audio codec (what ffmpeg can mux): Opus only
+// Matroska / MP4; FLAC not QuickTime / MXF; AAC not MXF. PCM goes anywhere.
 inline bool audioCodecFitsContainer(const QString& codec, const QString& container) {
     if (codec == QStringLiteral("Opus")) {
         return container == QStringLiteral("Matroska") || container == QStringLiteral("MP4");
+    }
+    if (codec == QStringLiteral("24-bit FLAC")) {
+        return container != QStringLiteral("QuickTime") && container != QStringLiteral("MXF");
+    }
+    if (codec == QStringLiteral("AAC")) {
+        return container != QStringLiteral("MXF");
+    }
+    return true;
+}
+
+// containers that can carry the video codec (what ffmpeg can mux): MP4 has no
+// Uncompressed / ProRes / HuffYUV, MXF no Uncompressed / HuffYUV. FFV1 goes
+// anywhere.
+inline bool videoCodecFitsContainer(const QString& codec, const QString& container) {
+    if (container == QStringLiteral("MP4")) {
+        return codec != QStringLiteral("Uncompressed Video") && codec != QStringLiteral("ProRes")
+               && codec != QStringLiteral("ProRes (HQ)") && codec != QStringLiteral("HuffYUV");
+    }
+    if (container == QStringLiteral("MXF")) {
+        return codec != QStringLiteral("Uncompressed Video") && codec != QStringLiteral("HuffYUV");
     }
     return true;
 }

@@ -22,6 +22,7 @@
 //   UVC_SCAN_CHOICE     Progressive | Interlaced (top field first) | Interlaced (bottom field first)
 //   UVC_RECORD_CHOICE   Encode | Stream copy
 
+#include <QByteArray>
 #include <QList>
 #include <QRegularExpression>
 #include <QString>
@@ -75,6 +76,43 @@ inline QStringList scanChoices() {
 inline QStringList recordChoices() {
     return {QStringLiteral("Encode"), QStringLiteral("Stream copy")};
 }
+// idet's per-frame line "lavfi.idet.single.current_frame=<verdict>": 't',
+// 'b', 'p', or 0 (undetermined, or another line)
+inline char idetVerdict(const QByteArray& line) {
+    static const QByteArray prefix("lavfi.idet.single.current_frame=");
+    if (!line.startsWith(prefix)) {
+        return 0;
+    }
+    const QByteArray verdict = line.mid(prefix.size()).trimmed();
+    return verdict == "tff" ? 't' : verdict == "bff" ? 'b' : verdict == "progressive" ? 'p' : 0;
+}
+
+// the field order the votes show ("tff" / "bff" / "prog"): at least 60
+// determined frames and 85 % of them alike; else empty (a still picture
+// decides nothing)
+inline QString fieldOrderFromVotes(const QByteArray& votes, QString* detail = nullptr) {
+    const qsizetype total = votes.size();
+    const qsizetype tff = votes.count('t');
+    const qsizetype bff = votes.count('b');
+    const qsizetype prog = votes.count('p');
+    if (detail) {
+        *detail = QStringLiteral("%1 frames: TFF %2, BFF %3, progressive %4").arg(total).arg(tff).arg(bff).arg(prog);
+    }
+    if (total < 60) {
+        return QString();
+    }
+    if (tff * 100 >= total * 85) {
+        return QStringLiteral("tff");
+    }
+    if (bff * 100 >= total * 85) {
+        return QStringLiteral("bff");
+    }
+    if (prog * 100 >= total * 85) {
+        return QStringLiteral("prog");
+    }
+    return QString();
+}
+
 // setparams field_mode for the scan choice
 inline QString fieldMode(const QString& scan) {
     if (scan.contains(QStringLiteral("top"))) {

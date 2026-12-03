@@ -38,8 +38,31 @@ public:
     // none). Rebuilds the controls; the same device again only refreshes.
     void setDevice(const QString& device);
 
+    // analog capture (the input has video standards): the incoming signal's
+    // line count from VIDIOC_QUERYSTD (525 / 625; 0: no lock or unknown)
+    // and the switch to it: VIDIOC_S_STD, which the driver refuses while
+    // the device streams (stop the preview first)
+    int detectedLines();
+    int currentLines();
+    bool switchStandard(int lines, QString* errorMessage);
+    // the field order the driver delivers (VIDIOC_G_FMT): "tff", "bff",
+    // "prog", or empty when it does not say
+    QString fieldOrder();
+    // command-line parity (VrecordQt6 --cli uvc-controls): every control as
+    // "name=value  (range / choices)", plus the input and standard; set one by
+    // that name (a menu entry by its label or number, a button with any value)
+    QStringList describeControls();
+    bool setControlByName(const QString& name, const QString& value, QString* errorMessage);
+    void resetToDefaults() { resetDefaults(); }
+    // announce a standard switch again (after a recording held it back)
+    void rearmStandardWatch() { m_pendingLines = 0; m_reportedLines = 0; m_knownLines = 0; }
+
 signals:
     void message(const QString& text);   // for the activity log
+    // the input changed to a signal of the other standard (stable for two
+    // polls), or the driver switched itself to follow it - watched whether
+    // or not the panel is shown
+    void inputStandardChanged(int lines);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -86,4 +109,9 @@ private:
     QComboBox* m_standardCombo = nullptr;
     QPushButton* m_resetButton = nullptr;
     QTimer* m_timer = nullptr;
+    QTimer* m_signalTimer = nullptr;   // the standard watch, panel shown or not
+    int m_pendingLines = 0;            // a different standard seen once
+    int m_reportedLines = 0;           // the last one announced
+    int m_knownLines = 0;              // the device's standard at the last poll
+    void watchStandard();
 };

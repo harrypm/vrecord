@@ -2,6 +2,8 @@
 
 #include "BackendController.h"
 #include "ComponentStatus.h"
+
+#include <functional>
 #include "DeckLinkDiscovery.h"
 #include "UpdateManager.h"
 #include "VrecordConfig.h"
@@ -40,6 +42,24 @@ public:
     // open on the tab with this title (--tab "Video Preview"); false if none
     bool selectTab(const QString& title);
 
+    // ---- command line (VrecordQt6 --cli ...): the same window, driven by
+    // name. Settings go through their controls, actions through the slots the
+    // buttons call, so the GUI and the command line cannot differ.
+    // MainWindowCli.cpp.
+    static void setCliMode(bool enabled);
+    static bool cliMode();
+    // the settings file the window loads (--config / --scratch)
+    static void setConfigPathOverride(const QString& path);
+    struct CliOptions {
+        QString reportPath;    // --report: JSON of every step
+        bool verbose = false;  // --verbose: the activity log as it happens
+        bool testSignal = false;
+        bool scratch = false;
+        bool clean = false;    // --clean: delete a scratch run's recordings when every step passed
+        QStringList sets;      // --set KEY=VALUE, applied first
+    };
+    int runCli(const QStringList& command, const CliOptions& options);
+
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
@@ -55,6 +75,10 @@ private slots:
     void startPassthrough();
     bool confirmInputStandard();
     void followInputMode(const QString& formatCode);
+    // UVC analog input: follow a switch of standard (stop the preview, set
+    // the device's standard, size, rate and field order, start it again)
+    void onUvcStandardChanged(int lines);
+    void onUvcFieldOrder(const QString& order, const QString& detail);
     void onInputAspectDetected(const QString& aspect, const QString& detail);
     void startAudioCheck();
     void startFileOutput();
@@ -65,6 +89,25 @@ private slots:
     void updateDerivedState();
 
 private:
+    // command line: one entry per setting the GUI has (key -> its control)
+    struct CliSetting {
+        QString key;
+        QWidget* widget = nullptr;   // null: DEVICE_INPUT_CHOICE (the radios) / DURATION
+        bool frontendOnly = false;   // kept by the frontend, not in the shell's config
+    };
+    QList<CliSetting> cliSettings() const;
+    QString cliValue(const CliSetting& setting);
+    QStringList cliChoices(const CliSetting& setting) const;
+    bool cliApply(const QString& key, const QString& value, QString* errorMessage);
+    int cliCommand(const QStringList& command, class QJsonObject* step);
+    int cliSession(const QString& action, double seconds, QJsonObject* step);
+    int cliMatrix(double seconds, QJsonObject* step);
+    int cliPlan(const QString& path, QJsonObject* step);
+    bool cliWait(double seconds, const std::function<bool()>& done = {});
+    QStringList cliParityProblems();
+    CliOptions m_cli;
+    QStringList m_cliErrors;    // error dialogs, printed instead of shown
+    int m_cliDepth = 0;
     void buildUi();
     // RS-422 deck control + timecode scan (Decklink page)
     void setDeckControlEnabled(bool enabled);
@@ -78,7 +121,7 @@ private:
     void updateRecordTarget();
     void updateBarLabel();
     // codec / container / channel combinations the shell cannot record
-    void applyAudioConstraints();
+    void applyCodecConstraints();
     // HD and larger are 16:9 pictures: the aspect follows unless enforced
     void autoAspectForStandard();
     void syncConfigFromUi();
@@ -167,6 +210,7 @@ private:
     QComboBox* m_uvcSizeCombo = nullptr;
     QComboBox* m_uvcRateCombo = nullptr;
     QComboBox* m_uvcScanCombo = nullptr;
+    QCheckBox* m_uvcFollowCheck = nullptr;   // follow the input's standard and field order
     QComboBox* m_uvcRecordCombo = nullptr;
     class UvcControls* m_uvcControls = nullptr;   // OBS-style device controls
     QList<Uvc::Mode> m_uvcModes;

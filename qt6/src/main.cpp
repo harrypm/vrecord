@@ -30,6 +30,16 @@ int main(int argc, char* argv[]) {
         }
     }
 #endif
+    // --cli: the window runs offscreen unless --show asks for it
+    bool cliRequested = false;
+    bool cliShow = false;
+    for (int i = 1; i < argc; ++i) {
+        cliRequested = cliRequested || QByteArray(argv[i]) == QByteArray("--cli");
+        cliShow = cliShow || QByteArray(argv[i]) == QByteArray("--show");
+    }
+    if (cliRequested && !cliShow && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    }
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("vrecord-qt6"));
     QApplication::setOrganizationName(QStringLiteral("vrecord"));
@@ -83,6 +93,84 @@ int main(int argc, char* argv[]) {
     writeLog(QStringLiteral("startup"));
     writeLog(QStringLiteral("appDir=%1").arg(QDir::toNativeSeparators(appDir)));
     writeLog(QStringLiteral("packageRoot=%1").arg(QDir::toNativeSeparators(packageRoot)));
+
+    // VrecordQt6 --cli [options] COMMAND ... (MainWindowCli.cpp): the window,
+    // driven by name - the same settings, actions and checks as the GUI
+    if (cliRequested) {
+        MainWindow::CliOptions options;
+        QStringList command;
+        QString configPath;
+        bool monitor = false;
+        bool started = false;
+        for (int i = 1; i < argc; ++i) {
+            const QString arg = QString::fromLocal8Bit(argv[i]);
+            const bool hasValue = i + 1 < argc;
+            if (started) {
+                command << arg;
+            } else if (arg == QLatin1String("--cli") || arg == QLatin1String("--show")) {
+            } else if (arg == QLatin1String("--config") && hasValue) {
+                configPath = QFileInfo(QString::fromLocal8Bit(argv[++i])).absoluteFilePath();
+            } else if (arg == QLatin1String("--scratch")) {
+                options.scratch = true;
+            } else if (arg == QLatin1String("--set") && hasValue) {
+                options.sets << QString::fromLocal8Bit(argv[++i]);
+            } else if (arg == QLatin1String("--test-signal")) {
+                options.testSignal = true;
+            } else if (arg == QLatin1String("--monitor")) {
+                monitor = true;
+            } else if (arg == QLatin1String("--report") && hasValue) {
+                options.reportPath = QFileInfo(QString::fromLocal8Bit(argv[++i])).absoluteFilePath();
+            } else if (arg == QLatin1String("--clean")) {
+                options.clean = true;
+            } else if (arg == QLatin1String("--verbose")) {
+                options.verbose = true;
+            } else if (arg.startsWith(QLatin1String("--"))) {
+                fprintf(stderr, "unknown option %s (VrecordQt6 --cli help)\n", qPrintable(arg));
+                return 2;
+            } else {
+                started = true;
+                command << arg;
+            }
+        }
+        const QString verb = command.value(0);
+        if (options.testSignal || verb == QLatin1String("run") || verb == QLatin1String("matrix")) {
+            options.scratch = true;   // automated runs never change the user's settings
+        }
+        if (options.scratch) {
+            // a copy of the settings: sessions save into it, the original stays
+            const QString source = configPath.isEmpty() ? QDir::home().filePath(QStringLiteral(".vrecord.conf")) : configPath;
+            // one per run: runs side by side never share it
+            const QString copy = QDir(Platform::stateDir(packageRoot))
+                                     .filePath(QStringLiteral("VrecordQt6-cli-%1.conf").arg(QCoreApplication::applicationPid()));
+            QFile::remove(copy);
+            if (QFileInfo::exists(source)) {
+                QFile::copy(source, copy);
+                QFile(copy).setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+            }
+            configPath = copy;
+        }
+        if (!configPath.isEmpty()) {
+            MainWindow::setConfigPathOverride(configPath);
+        }
+        if (options.testSignal) {
+            BackendController::setSessionArguments({QStringLiteral("-s")});
+        }
+        if (!monitor) {
+            qputenv("VRECORD_HEADLESS", "1");   // no player window: the session ends on its own
+        }
+        MainWindow::setCliMode(true);
+        writeLog(QStringLiteral("cli: %1").arg(command.join(QLatin1Char(' '))));
+        MainWindow window(packageRoot);
+        if (cliShow) {
+            window.show();
+        }
+        const int result = window.runCli(command, options);
+        if (options.scratch) {
+            QFile::remove(configPath);
+            QFile::remove(configPath + QStringLiteral(".bak"));   // the backup each save keeps
+        }
+        return result;
+    }
 
     bool selfTestMode = false;
     QString startTab;

@@ -48,6 +48,7 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QSettings>
 #include <QScopeGuard>
 #include <QSlider>
 #include <QSpinBox>
@@ -264,9 +265,26 @@ bool systemPrefersDarkTheme() {
 }
 }
 
+namespace {
+bool s_cliMode = false;
+QString s_configPathOverride;
+}  // namespace
+
+void MainWindow::setCliMode(bool enabled) {
+    s_cliMode = enabled;
+}
+
+bool MainWindow::cliMode() {
+    return s_cliMode;
+}
+
+void MainWindow::setConfigPathOverride(const QString& path) {
+    s_configPathOverride = path;
+}
+
 MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
     : QMainWindow(parent)
-    , m_config(VrecordConfig::load(QStringLiteral("vrecord")))
+    , m_config(VrecordConfig::load(QStringLiteral("vrecord"), s_configPathOverride))
     , m_backend(packageRoot, this) {
     m_backend.setManagedOutputs(true);
     selfTestTrace(QStringLiteral("ctor: buildUi"));
@@ -370,6 +388,9 @@ MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
         appendActivity(QStringLiteral("backend: %1 started").arg(mode));
     });
     connect(&m_backend, &BackendController::shellFinished, this, [this](const QString& mode, int exitCode, const QString& message) {
+        if (m_uvcControls) {
+            m_uvcControls->rearmStandardWatch();   // a switch held back during the session
+        }
         m_recordButton->setText(QStringLiteral("Record"));
         appendActivity(QStringLiteral("backend: %1 finished (exit %2)").arg(mode).arg(exitCode));
         if (exitCode != 0) {
@@ -378,20 +399,23 @@ MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
         } else {
             statusBar()->showMessage(QStringLiteral("%1 finished").arg(mode), 5000);
         }
-        // back to the live preview, as the window started
-        startPreviewQuietly();
+        // back to the live preview, as the window started (the command line
+        // starts the preview only when told to)
+        if (!s_cliMode) {
+            startPreviewQuietly();
+        }
     });
 
     // legacy parity: the live input preview starts automatically with the
     // window (not in the self-test: it drives every action itself)
-    if (!BackendController::testMode()) {
+    if (!BackendController::testMode() && !s_cliMode) {
         startPreviewQuietly();
     }
     // indicator lights: checked in the background once the window is up
     QTimer::singleShot(300, this, &MainWindow::refreshComponents);
     // update check: a few seconds after start, at most once a day (never in
     // the self-test)
-    if (!BackendController::testMode() && m_updates->mode() != UpdateManager::Mode::Off && m_updates->checkDue()) {
+    if (!BackendController::testMode() && !s_cliMode && m_updates->mode() != UpdateManager::Mode::Off && m_updates->checkDue()) {
         QTimer::singleShot(5000, this, [this] { m_updates->check(false); });
     }
     selfTestTrace(QStringLiteral("ctor: done"));
@@ -419,7 +443,9 @@ QWidget* MainWindow::buildUpdatesPage(QWidget* parent) {
 
     auto* buttons = new QHBoxLayout();
     m_updateCheckButton = new QPushButton(QStringLiteral("Check for updates"), page);
+    m_updateCheckButton->setProperty("cliAction", QStringLiteral("update-check"));
     m_updateInstallButton = new QPushButton(QStringLiteral("Install and restart"), page);
+    m_updateInstallButton->setProperty("cliAction", QStringLiteral("update-install"));
     m_updateInstallButton->setEnabled(false);
     m_updateInstallButton->setToolTip(QStringLiteral("Close vrecord, install the downloaded update and start it again"));
     buttons->addWidget(m_updateCheckButton);
@@ -765,6 +791,10 @@ void MainWindow::updatePreviewButton() {
 }
 
 void MainWindow::appendActivity(const QString& line) {
+    if (s_cliMode && m_cli.verbose) {
+        fprintf(stdout, "  | %s\n", qPrintable(line));
+        fflush(stdout);
+    }
     if (m_activityText) {
         m_activityText->appendPlainText(QStringLiteral("%1  %2").arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss")), line));
     }
@@ -965,7 +995,8 @@ void MainWindow::buildUi() {
     m_videoCodecCombo = makeCombo(VrecordOptions::videoCodecs());
     m_audioCodecCombo = makeCombo(VrecordOptions::audioCodecs());
     labelAudioCodecItems(m_audioCodecCombo);
-    m_audioCodecCombo->setToolTip(QStringLiteral("Opus can only be recorded to MKV or MP4."));
+    m_videoCodecCombo->setToolTip(QStringLiteral("MP4 cannot hold Uncompressed, ProRes or HuffYUV video; MXF cannot hold Uncompressed or HuffYUV."));
+    m_audioCodecCombo->setToolTip(QStringLiteral("Opus can only be recorded to MKV or MP4. FLAC cannot go in MOV or MXF, AAC not in MXF."));
     m_audioBitDepthCombo = makeCombo(VrecordOptions::audioBitDepths());
     m_audioBitDepthCombo->setToolTip(QStringLiteral("Bit depth of PCM and FLAC audio (AAC and Opus are lossy and have none)"));
     m_playbackViewCombo = makeCombo(VrecordOptions::playbackViews());
@@ -1074,6 +1105,7 @@ void MainWindow::buildUi() {
         button->setAccessibleName(verb.second.second);
         button->setEnabled(false);
         button->setProperty("deckVerb", verb.first);
+        button->setProperty("cliAction", QStringLiteral("deck"));
         connect(button, &QPushButton::clicked, this, [this, button] {
             m_deckControl->command(button->property("deckVerb").toString());
         });
@@ -1108,6 +1140,7 @@ void MainWindow::buildUi() {
     rs422Layout->addLayout(deckReadout);
     auto* scanRow = new QHBoxLayout();
     m_timecodeScanButton = new QPushButton(QStringLiteral("Scan timecode types"), rs422Box);
+    m_timecodeScanButton->setProperty("cliAction", QStringLiteral("timecode-scan"));
     m_timecodeScanButton->setToolTip(QStringLiteral("Read the input once with each timecode type (RP188, VITC, serial ...) and list what it carries.\n"
                                                     "The live preview pauses during the scan."));
     m_timecodeScanButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -1233,6 +1266,7 @@ void MainWindow::buildUi() {
                                                 "Stream copy: the device's own stream (for example MJPEG) into the container untouched -\n"
                                                 "no re-encode, but no access MP4, framemd5 or QC files."));
     auto* uvcRefreshButton = new QPushButton(styleIcon(QStyle::SP_BrowserReload), QString(), this);
+    uvcRefreshButton->setProperty("cliAction", QStringLiteral("uvc-devices"));
     uvcRefreshButton->setIconSize(QSize(20, 20));
     uvcRefreshButton->setFixedSize(32, 28);
     uvcRefreshButton->setToolTip(QStringLiteral("List the capture devices again"));
@@ -1260,6 +1294,19 @@ void MainWindow::buildUi() {
     uvcModeLayout->addWidget(m_uvcRateCombo, 1, 2);
     uvcModeLayout->addWidget(new QLabel(QStringLiteral("Scan"), uvcModeBox), 0, 3);
     uvcModeLayout->addWidget(m_uvcScanCombo, 1, 3);
+    m_uvcFollowCheck = new QCheckBox(QStringLiteral("Follow the input signal (standard, size, frame rate and field order)"), uvcModeBox);
+    m_uvcFollowCheck->setToolTip(QStringLiteral("Analog capture devices (GV-USB2 and the like): when the source switches between NTSC and PAL,\n"
+                                                "the device is set to the new standard and the preview restarts framed for it.\n"
+                                                "The field order is read from the moving picture (idet) and the Scan choice follows it.\n"
+                                                "A recording in progress is never changed."));
+    m_uvcFollowCheck->setChecked(QSettings().value(QStringLiteral("uvc/followSignal"), true).toBool());
+    connect(m_uvcFollowCheck, &QCheckBox::toggled, this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("uvc/followSignal"), on);
+        if (on && m_uvcControls) {
+            m_uvcControls->rearmStandardWatch();
+        }
+    });
+    uvcModeLayout->addWidget(m_uvcFollowCheck, 2, 0, 1, 4);
     auto* uvcRecordBox = new QGroupBox(QStringLiteral("Recording"), uvcTab);
     auto* uvcRecordLayout = new QHBoxLayout(uvcRecordBox);
     uvcRecordLayout->addWidget(new QLabel(QStringLiteral("Video"), uvcRecordBox));
@@ -1272,6 +1319,8 @@ void MainWindow::buildUi() {
     uvcRoot->addWidget(uvcModeBox);
     m_uvcControls = new UvcControls(uvcTab);
     connect(m_uvcControls, &UvcControls::message, this, [this](const QString& text) { appendActivity(text); });
+    connect(m_uvcControls, &UvcControls::inputStandardChanged, this, &MainWindow::onUvcStandardChanged);
+    connect(&m_backend, &BackendController::uvcFieldOrderDetected, this, &MainWindow::onUvcFieldOrder);
     uvcRoot->addWidget(m_uvcControls);
     uvcRoot->addWidget(uvcRecordBox);
     uvcRoot->addStretch();
@@ -1365,6 +1414,7 @@ void MainWindow::buildUi() {
     auto* componentsFooter = new QHBoxLayout();
     m_componentsSummary = new QLabel(QStringLiteral("Checking ..."), toolsBox);
     m_componentsRecheck = new QPushButton(styleIcon(QStyle::SP_BrowserReload), QString(), toolsBox);
+    m_componentsRecheck->setProperty("cliAction", QStringLiteral("components"));
     m_componentsRecheck->setIconSize(QSize(20, 20));
     m_componentsRecheck->setFixedSize(40, 30);
     m_componentsRecheck->setToolTip(QStringLiteral("Check the installed components again"));
@@ -1423,26 +1473,32 @@ void MainWindow::buildUi() {
     const QSize transportIconSize(24, 24);
     const QSize transportButtonSize(40, 30);
     m_playPauseButton = new QPushButton(styleIcon(QStyle::SP_MediaPlay), QString(), outputDeviceBox);
+    m_playPauseButton->setProperty("cliAction", QStringLiteral("pause"));
     m_playPauseButton->setToolTip(QStringLiteral("Play / Pause (holds the exact frame)"));
     m_playPauseButton->setIconSize(transportIconSize);
     m_playPauseButton->setFixedSize(transportButtonSize);
     auto* btnBack100 = new QPushButton(styleIcon(QStyle::SP_MediaSkipBackward), QString(), outputDeviceBox);
+    btnBack100->setProperty("cliAction", QStringLiteral("step"));
     btnBack100->setToolTip(QStringLiteral("Step back 100 frames"));
     btnBack100->setIconSize(transportIconSize);
     btnBack100->setFixedSize(transportButtonSize);
     auto* btnBack1 = new QPushButton(styleIcon(QStyle::SP_ArrowLeft), QString(), outputDeviceBox);
+    btnBack1->setProperty("cliAction", QStringLiteral("step"));
     btnBack1->setToolTip(QStringLiteral("Step back 1 frame"));
     btnBack1->setIconSize(transportIconSize);
     btnBack1->setFixedSize(transportButtonSize);
     auto* btnFwd1 = new QPushButton(styleIcon(QStyle::SP_ArrowRight), QString(), outputDeviceBox);
+    btnFwd1->setProperty("cliAction", QStringLiteral("step"));
     btnFwd1->setToolTip(QStringLiteral("Step forward 1 frame"));
     btnFwd1->setIconSize(transportIconSize);
     btnFwd1->setFixedSize(transportButtonSize);
     auto* btnFwd100 = new QPushButton(styleIcon(QStyle::SP_MediaSkipForward), QString(), outputDeviceBox);
+    btnFwd100->setProperty("cliAction", QStringLiteral("step"));
     btnFwd100->setToolTip(QStringLiteral("Step forward 100 frames"));
     btnFwd100->setIconSize(transportIconSize);
     btnFwd100->setFixedSize(transportButtonSize);
     m_seekSlider = new QSlider(Qt::Horizontal, outputDeviceBox);
+    m_seekSlider->setProperty("cliAction", QStringLiteral("seek"));
     // whole seconds: arrow keys step 1 s, a click on the groove 10 s
     m_seekSlider->setRange(0, 0);
     m_seekSlider->setSingleStep(1);
@@ -1492,6 +1548,7 @@ void MainWindow::buildUi() {
     const QFontMetrics counterMetrics(counterFont);
     const QFont durationFont = counterFont;
     m_timecodeEdit = new QLineEdit(QStringLiteral("00:00:00:00"), m_counterPanel);
+    m_timecodeEdit->setProperty("cliAction", QStringLiteral("seek"));
     m_timecodeEdit->setFont(counterFont);
     m_timecodeEdit->setInputMask(QStringLiteral("99:99:99:99"));
     m_timecodeEdit->setAlignment(Qt::AlignCenter);
@@ -1519,6 +1576,7 @@ void MainWindow::buildUi() {
     m_deckTimecodeLabel->setFixedWidth(counterMetrics.horizontalAdvance(positionText) + editChrome);
     m_deckTimecodeLabel->parentWidget()->setFixedHeight(counterBoxHeight);
     m_previewToggleButton = new QPushButton(styleIcon(QStyle::SP_MediaPlay), QStringLiteral("Start Preview"), livePreviewBox);
+    m_previewToggleButton->setProperty("cliAction", QStringLiteral("preview"));
     m_previewToggleButton->setIconSize(QSize(20, 20));
     m_activityText = new QPlainTextEdit(livePreviewBox);
     m_activityText->setReadOnly(true);
@@ -1716,6 +1774,7 @@ void MainWindow::buildUi() {
     auto* dirLayout = new QHBoxLayout(dirBox);
     m_dirEdit = makeLineEdit();
     auto* dirBrowseButton = new QPushButton(builtinIcon(QStyle::SP_DirOpenIcon), QStringLiteral("Browse..."), dirBox);
+    dirBrowseButton->setProperty("cliAction", QStringLiteral("set DIR"));
     dirBrowseButton->setIconSize(QSize(20, 20));
     dirLayout->addWidget(m_dirEdit);
     dirLayout->addWidget(dirBrowseButton);
@@ -1723,6 +1782,7 @@ void MainWindow::buildUi() {
     auto* logDirLayout = new QHBoxLayout(logDirBox);
     m_logDirEdit = makeLineEdit();
     auto* logDirBrowseButton = new QPushButton(builtinIcon(QStyle::SP_DirOpenIcon), QStringLiteral("Browse..."), logDirBox);
+    logDirBrowseButton->setProperty("cliAction", QStringLiteral("set LOGDIR"));
     logDirBrowseButton->setIconSize(QSize(20, 20));
     logDirLayout->addWidget(m_logDirEdit);
     logDirLayout->addWidget(logDirBrowseButton);
@@ -1730,6 +1790,7 @@ void MainWindow::buildUi() {
     auto* playFileLayout = new QHBoxLayout(playFileBox);
     m_playFileEdit = makeLineEdit();
     auto* playFileBrowseButton = new QPushButton(builtinIcon(QStyle::SP_DirOpenIcon), QStringLiteral("Browse..."), playFileBox);
+    playFileBrowseButton->setProperty("cliAction", QStringLiteral("set VRECORD_PLAY_FILE"));
     playFileBrowseButton->setIconSize(QSize(20, 20));
     playFileLayout->addWidget(m_playFileEdit);
     playFileLayout->addWidget(playFileBrowseButton);
@@ -1826,13 +1887,20 @@ void MainWindow::buildUi() {
 
     auto* actionBar = new QHBoxLayout();
     auto* refreshDevicesButton = new QPushButton(styleIcon(QStyle::SP_BrowserReload), QStringLiteral("Refresh Devices"), central);
+    refreshDevicesButton->setProperty("cliAction", QStringLiteral("devices"));
     auto* saveButton = new QPushButton(styleIcon(QStyle::SP_DialogSaveButton), QStringLiteral("Save Settings"), central);
+    saveButton->setProperty("cliAction", QStringLiteral("save"));
     auto* recordButton = new QPushButton(logoIcon(QStringLiteral("vrecord_logo.png")), QStringLiteral("Record"), central);
+    recordButton->setProperty("cliAction", QStringLiteral("record"));
     m_recordButton = recordButton;
     auto* passthroughButton = new QPushButton(logoIcon(QStringLiteral("vrecord_logo_playback.png")), QStringLiteral("Passthrough"), central);
+    passthroughButton->setProperty("cliAction", QStringLiteral("passthrough"));
     auto* audioButton = new QPushButton(logoIcon(QStringLiteral("vrecord_logo_audio.png")), QStringLiteral("Audio Check"), central);
+    audioButton->setProperty("cliAction", QStringLiteral("audio-check"));
     auto* fileOutputButton = new QPushButton(styleIcon(QStyle::SP_MediaPlay), QStringLiteral("Play File to Output"), central);
+    fileOutputButton->setProperty("cliAction", QStringLiteral("play-file"));
     auto* stopOutputButton = new QPushButton(styleIcon(QStyle::SP_MediaStop), QStringLiteral("Stop Output"), central);
+    stopOutputButton->setProperty("cliAction", QStringLiteral("stop-output"));
     for (QPushButton* button : {refreshDevicesButton, saveButton, recordButton, passthroughButton,
                                 audioButton, fileOutputButton, stopOutputButton}) {
         button->setIconSize(QSize(24, 24));
@@ -2616,7 +2684,9 @@ void MainWindow::rebuildConnectorCombos() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-    if (m_backend.isShellRunning()) {
+    if (m_backend.isShellRunning() && s_cliMode) {
+        m_backend.stopShell();
+    } else if (m_backend.isShellRunning()) {
         // the session is a child of this window: closing it would cut the
         // recording off mid-file
         const auto answer = QMessageBox::question(this, QStringLiteral("Vrecord"),
@@ -2807,6 +2877,83 @@ void MainWindow::followInputMode(const QString& formatCode) {
     statusBar()->showMessage(QStringLiteral("Standard follows the input: %1").arg(match), 6000);
 }
 
+namespace {
+QString scanChoiceFor(const QString& order) {
+    return order == QStringLiteral("tff") ? QStringLiteral("Interlaced (top field first)")
+         : order == QStringLiteral("bff") ? QStringLiteral("Interlaced (bottom field first)")
+         : order == QStringLiteral("prog") ? QStringLiteral("Progressive") : QString();
+}
+}  // namespace
+
+void MainWindow::onUvcStandardChanged(int lines) {
+    const QString name = lines == 525 ? QStringLiteral("NTSC (525 lines)") : QStringLiteral("PAL / SECAM (625 lines)");
+    const QRadioButton* uvcRadio = m_inputChoiceRadios.value(QStringLiteral("3"));
+    if (!uvcRadio || !uvcRadio->isChecked()) {
+        return;
+    }
+    if (m_backend.isShellRunning()) {
+        appendActivity(QStringLiteral("UVC input switched to %1 during the session: it keeps its standard - stop and start again to follow").arg(name));
+        return;
+    }
+    if (!m_uvcFollowCheck->isChecked()) {
+        appendActivity(QStringLiteral("UVC input is now %1 (not followed: \"Follow the input signal\" is off)").arg(name));
+        return;
+    }
+    // the driver changes standard only while nothing streams
+    const bool restart = m_backend.isVideoPreviewActive();
+    if (restart) {
+        m_backend.stopVideoPreview();
+    }
+    QString error;
+    if (!m_uvcControls->switchStandard(lines, &error)) {
+        appendActivity(QStringLiteral("UVC input is now %1, but the device did not switch: %2").arg(name, error));
+        if (restart) {
+            startPreviewQuietly();
+        }
+        return;
+    }
+    // the device lists the new standard's modes: its raster and rate
+    m_uvcModesDevice.clear();
+    refreshUvcModes();
+    const QString size = lines == 525 ? QStringLiteral("720x480") : QStringLiteral("720x576");
+    const QString rate = lines == 525 ? QStringLiteral("29.97") : QStringLiteral("25");
+    if (m_uvcSizeCombo->findText(size) >= 0) {
+        m_uvcSizeCombo->setCurrentIndex(m_uvcSizeCombo->findText(size));
+        updateUvcModeChoices();
+    }
+    if (m_uvcRateCombo->findText(rate) >= 0) {
+        m_uvcRateCombo->setCurrentIndex(m_uvcRateCombo->findText(rate));
+    }
+    // the driver's field order until the picture shows its own (idet)
+    const QString scan = scanChoiceFor(m_uvcControls->fieldOrder());
+    if (!scan.isEmpty()) {
+        setChoice(m_uvcScanCombo, scan, m_uvcScanCombo->currentText());
+    }
+    updateDerivedState();
+    appendActivity(QStringLiteral("UVC input switched to %1: %2 at %3 fps, %4").arg(name, m_uvcSizeCombo->currentText(),
+                                                                                  m_uvcRateCombo->currentText(), m_uvcScanCombo->currentText()));
+    statusBar()->showMessage(QStringLiteral("UVC input follows the signal: %1").arg(name), 6000);
+    if (restart) {
+        startPreviewQuietly();
+    }
+}
+
+void MainWindow::onUvcFieldOrder(const QString& order, const QString& detail) {
+    const QString scan = scanChoiceFor(order);
+    if (scan.isEmpty() || scan == m_uvcScanCombo->currentText()) {
+        return;
+    }
+    if (m_backend.isShellRunning() || !m_uvcFollowCheck->isChecked()) {
+        appendActivity(QStringLiteral("UVC picture looks %1 (%2), Scan stays %3").arg(scan, detail, m_uvcScanCombo->currentText()));
+        return;
+    }
+    const QString previous = m_uvcScanCombo->currentText();
+    setChoice(m_uvcScanCombo, scan, previous);
+    updateDerivedState();
+    appendActivity(QStringLiteral("UVC Scan set to %1 from the picture (%2; was %3)").arg(scan, detail, previous));
+    statusBar()->showMessage(QStringLiteral("UVC field order follows the picture: %1").arg(scan), 6000);
+}
+
 // WSS on a PAL input (BackendController::readWss): follow it unless enforced
 void MainWindow::onInputAspectDetected(const QString& aspect, const QString& detail) {
     if (m_backend.isShellRunning() || aspect == m_aspectRatioCombo->currentText()
@@ -2840,9 +2987,18 @@ void MainWindow::autoAspectForStandard() {
     appendActivity(QStringLiteral("Display aspect ratio set to 16/9 for %1 (was %2)").arg(m_standardCombo->currentText(), previous));
 }
 
-void MainWindow::applyAudioConstraints() {
-    // Opus muxes only into Matroska / MP4
+void MainWindow::applyCodecConstraints() {
+    // only the codecs the container can carry (VrecordOptions: what ffmpeg muxes)
     const QString container = choiceValue(m_containerCombo);
+    for (int i = 0; i < m_videoCodecCombo->count(); ++i) {
+        setComboItemEnabled(m_videoCodecCombo, i, VrecordOptions::videoCodecFitsContainer(m_videoCodecCombo->itemText(i), container));
+    }
+    if (!VrecordOptions::videoCodecFitsContainer(m_videoCodecCombo->currentText(), container)) {
+        const QString previous = m_videoCodecCombo->currentText();
+        setChoice(m_videoCodecCombo, QStringLiteral("FFV1 version 3"), QStringLiteral("FFV1 version 3"));
+        appendActivity(QStringLiteral("%1 video cannot be recorded to %2: video codec set to %3")
+                           .arg(previous, m_containerCombo->currentText(), m_videoCodecCombo->currentText()));
+    }
     for (int i = 0; i < m_audioCodecCombo->count(); ++i) {
         setComboItemEnabled(m_audioCodecCombo, i, VrecordOptions::audioCodecFitsContainer(m_audioCodecCombo->itemData(i).toString(), container));
     }
@@ -3495,6 +3651,29 @@ QStringList MainWindow::runSelfTest() {
                   listed ? QStringLiteral("%1 video (%2), %3 audio").arg(sysVideo.size()).arg(sysNames.join(QStringLiteral(", "))).arg(sysAudio.size())
                          : listError);
         }
+        // field order from the picture: idet's metadata lines, voted
+        {
+            const auto votes = [](const QByteArray& verdict, int determined, int undetermined) {
+                QByteArray found;
+                for (int i = 0; i < determined + undetermined; ++i) {
+                    for (const QByteArray& line : {QByteArray("frame:") + QByteArray::number(i) + "    pts:0      pts_time:0",
+                                                   QByteArray("lavfi.idet.single.current_frame=") + (i < determined ? verdict : QByteArray("undetermined"))}) {
+                        if (const char v = Uvc::idetVerdict(line)) {
+                            found.append(v);
+                        }
+                    }
+                }
+                return found;
+            };
+            QByteArray mixed = votes("tff", 60, 0) + votes("bff", 40, 0);
+            const bool fieldsOk = Uvc::fieldOrderFromVotes(votes("bff", 100, 20)) == QStringLiteral("bff")
+                && Uvc::fieldOrderFromVotes(votes("tff", 100, 400)) == QStringLiteral("tff")
+                && Uvc::fieldOrderFromVotes(votes("progressive", 80, 0)) == QStringLiteral("prog")
+                && Uvc::fieldOrderFromVotes(votes("bff", 7, 195)).isEmpty()   // a still picture: no verdict
+                && Uvc::fieldOrderFromVotes(mixed).isEmpty();
+            check(QStringLiteral("UVC field order: idet votes decide only when clear"), fieldsOk,
+                  QStringLiteral("bff=%1 still=%2").arg(Uvc::fieldOrderFromVotes(votes("bff", 100, 20)), Uvc::fieldOrderFromVotes(votes("bff", 7, 195))));
+        }
         check(QStringLiteral("UVC input: DirectShow / V4L2 / AVFoundation listings, mode choices and capture arguments"),
               listsOk && choicesOk && argsOk && platformOk,
               QStringLiteral("lists=%1 choices=%2 args=%3 platform=%4 | %5 | %6 | %7")
@@ -3562,19 +3741,64 @@ QStringList MainWindow::runSelfTest() {
     {
         setChoice(m_containerCombo, QStringLiteral("QuickTime"), QStringLiteral("QuickTime"));
         setChoice(m_audioCodecCombo, QStringLiteral("Opus"), QStringLiteral("Opus"));
-        applyAudioConstraints();
+        applyCodecConstraints();
         const bool opusRefused = choiceValue(m_audioCodecCombo) == QStringLiteral("24-bit PCM");
         setChoice(m_containerCombo, QStringLiteral("Matroska"), QStringLiteral("Matroska"));
         setChoice(m_audioCodecCombo, QStringLiteral("Opus"), QStringLiteral("Opus"));
-        applyAudioConstraints();
+        applyCodecConstraints();
         const bool opusKept = choiceValue(m_audioCodecCombo) == QStringLiteral("Opus") && !m_audioBitDepthCombo->isEnabled();
         setChoice(m_captureChannelsCombo, QStringLiteral("2"), QStringLiteral("2"));
         setChoice(m_audioMappingCombo, VrecordOptions::channelMappings().first(), VrecordOptions::channelMappings().first());
-        applyAudioConstraints();
+        applyCodecConstraints();
         const bool mappingLimited = !VrecordOptions::mappingNeedsFourChannels(m_audioMappingCombo->currentText());
         check(QStringLiteral("Audio options: Opus only in MKV / MP4, no bit depth for Opus, 2 channels limit the mapping"),
               opusRefused && opusKept && mappingLimited,
               QStringLiteral("refused=%1 kept=%2 mapping=%3").arg(opusRefused).arg(opusKept).arg(mappingLimited));
+        // the other codecs ffmpeg cannot mux: FLAC in MOV / MXF, AAC in MXF,
+        // Uncompressed / ProRes / HuffYUV in MP4, Uncompressed / HuffYUV in MXF
+        bool codecsLimited = true;
+        QStringList codecMisses;
+        const struct { const char* container; const char* video; const char* audio; bool videoKept; bool audioKept; } cases[] = {
+            {"QuickTime", "ProRes", "24-bit FLAC", true, false},
+            {"MXF", "Uncompressed Video", "AAC", false, false},
+            {"MXF", "ProRes (HQ)", "24-bit PCM", true, true},
+            {"MP4", "HuffYUV", "24-bit FLAC", false, true},
+            {"MP4", "JPEG2000", "AAC", true, true},
+            {"Matroska", "HuffYUV", "24-bit FLAC", true, true},
+        };
+        for (const auto& c : cases) {
+            setChoice(m_containerCombo, QString::fromLatin1(c.container), QString::fromLatin1(c.container));
+            setChoice(m_videoCodecCombo, QString::fromLatin1(c.video), QString::fromLatin1(c.video));
+            setChoice(m_audioCodecCombo, QString::fromLatin1(c.audio), QString::fromLatin1(c.audio));
+            applyCodecConstraints();
+            const bool videoOk = (m_videoCodecCombo->currentText() == QString::fromLatin1(c.video)) == c.videoKept
+                                 && (c.videoKept || m_videoCodecCombo->currentText() == QStringLiteral("FFV1 version 3"));
+            const bool audioOk = (choiceValue(m_audioCodecCombo) == QString::fromLatin1(c.audio)) == c.audioKept
+                                 && (c.audioKept || choiceValue(m_audioCodecCombo) == QStringLiteral("24-bit PCM"));
+            if (!videoOk || !audioOk) {
+                codecsLimited = false;
+                codecMisses << QStringLiteral("%1: %2 -> %3, %4 -> %5").arg(QString::fromLatin1(c.container), QString::fromLatin1(c.video),
+                                                                            m_videoCodecCombo->currentText(), QString::fromLatin1(c.audio),
+                                                                            choiceValue(m_audioCodecCombo));
+            }
+        }
+        // the command line reaches every control: each has a setting or an
+        // action name (and a control without one is caught)
+        {
+            const QStringList problems = cliParityProblems();
+            auto* probeButton = new QPushButton(QStringLiteral("parity probe"), m_tabs->widget(0));
+            probeButton->setVisible(true);
+            const bool caught = cliParityProblems().size() > problems.size();
+            delete probeButton;
+            check(QStringLiteral("Command line parity: every GUI control has a CLI setting or action"), problems.isEmpty() && caught,
+                  problems.isEmpty() ? (caught ? QString() : QStringLiteral("an unnamed control was not caught")) : problems.join(QStringLiteral("; ")));
+        }
+        check(QStringLiteral("Codec options: only what the container can hold (FLAC / AAC / Uncompressed / ProRes / HuffYUV)"),
+              codecsLimited, codecMisses.join(QStringLiteral("; ")));
+        setChoice(m_containerCombo, QStringLiteral("Matroska"), QStringLiteral("Matroska"));
+        setChoice(m_videoCodecCombo, QStringLiteral("FFV1 version 3"), QStringLiteral("FFV1 version 3"));
+        setChoice(m_audioCodecCombo, QStringLiteral("Opus"), QStringLiteral("Opus"));
+        applyCodecConstraints();
         // the 16-bit / 4-channel settings must still pass the shell's option review below
         setChoice(m_audioBitDepthCombo, QStringLiteral("16-bit"), QStringLiteral("16-bit"));
         setChoice(m_captureChannelsCombo, QStringLiteral("4"), QStringLiteral("4"));
@@ -3626,6 +3850,9 @@ QStringList MainWindow::runSelfTest() {
     }
 
     m_idEdit->setText(QStringLiteral("selftest"));
+    // DeckLink input: the user's saved UVC mode with no UVC device present
+    // would (rightly) refuse to record
+    setRadioValue(QStringLiteral("0"));
     BackendController::clearCaptured();
     startRecord();
     check(QStringLiteral("Record action runs the backend with -r"),
@@ -3883,7 +4110,7 @@ void MainWindow::updateDerivedState() {
     if (m_populating) {
         return;
     }
-    applyAudioConstraints();
+    applyCodecConstraints();
     autoAspectForStandard();
     syncConfigFromUi();
     const bool ffplayMonitor = m_ffplayMonitorCheck->isChecked();
@@ -3933,6 +4160,14 @@ void MainWindow::updateDerivedState() {
 }
 
 void MainWindow::showError(const QString& message) {
+    // the command line: printed and kept for the step's result, never modal
+    if (s_cliMode) {
+        m_cliErrors << message;
+        appendActivity(QStringLiteral("error: %1").arg(QString(message).replace(QLatin1Char('\n'), QLatin1Char(' '))));
+        fprintf(stderr, "error: %s\n", qPrintable(message));
+        fflush(stderr);
+        return;
+    }
     // the self-test runs unattended (CI: offscreen, no card): a modal box
     // there would wait forever for a click, so log the message instead
     if (BackendController::testMode()) {

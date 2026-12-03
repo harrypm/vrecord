@@ -350,6 +350,17 @@ int closePlayerWindows(qint64 shellPid) {
             }
         }
     }
+    // no player window (VRECORD_HEADLESS: the command line, CI): the shell's
+    // player is a cat draining the monitor pipe - ending it is the window
+    // closing
+    if (count == 0 && qEnvironmentVariable("VRECORD_HEADLESS") == QLatin1String("1")) {
+        for (const ProcessEntry& entry : processTree(shellPid)) {
+            if (entry.pid != shellPid && executableName(entry.command) == QLatin1String("cat")) {
+                ::kill(pid_t(entry.pid), SIGTERM);
+                ++count;
+            }
+        }
+    }
     return count;
 #endif
 }

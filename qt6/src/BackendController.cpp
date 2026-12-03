@@ -27,6 +27,7 @@
 
 namespace {
 bool s_testMode = false;
+QStringList s_sessionArguments;
 QStringList s_captured;
 
 // ffmpeg's decklink muxer keeps up to 2 x preroll frames scheduled on the
@@ -516,6 +517,14 @@ void BackendController::releaseDeckLink() {
 
 // ---------------------------------------------------------------- shell sessions
 
+void BackendController::setSessionArguments(const QStringList& arguments) {
+    s_sessionArguments = arguments;
+}
+
+QStringList BackendController::sessionArguments() {
+    return s_sessionArguments;
+}
+
 bool BackendController::startRecord(const VrecordConfig& config, QString* errorMessage) {
     if (config.value(QStringLiteral("ID")).trimmed().isEmpty()) {
         if (errorMessage) {
@@ -523,14 +532,16 @@ bool BackendController::startRecord(const VrecordConfig& config, QString* errorM
         }
         return false;
     }
-    if (config.value(QStringLiteral("DEVICE_INPUT_CHOICE"), QStringLiteral("0")) == QStringLiteral("0")
+    // the shell's test signal (-s) needs no device
+    const bool testSignal = s_sessionArguments.contains(QStringLiteral("-s"));
+    if (!testSignal && config.value(QStringLiteral("DEVICE_INPUT_CHOICE"), QStringLiteral("0")) == QStringLiteral("0")
         && config.value(QStringLiteral("DECKLINK_INPUT_CHOICE")).trimmed().isEmpty()) {
         if (errorMessage) {
             *errorMessage = QStringLiteral("Select a DeckLink device first.");
         }
         return false;
     }
-    if (config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("3")
+    if (!testSignal && config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("3")
         && config.value(QStringLiteral("UVC_VIDEO_DEVICE")).trimmed().isEmpty()) {
         if (errorMessage) {
             *errorMessage = QStringLiteral("Select a UVC video device on the UVC tab first.");
@@ -568,7 +579,7 @@ bool BackendController::startShellSession(const QString& mode, const QStringList
     }
     const QString script = QDir(m_packageRoot).filePath(QStringLiteral("vrecord"));
     QStringList shellArgs{toBashPath(script)};
-    shellArgs << arguments << QStringLiteral("-c") << QDir::fromNativeSeparators(config.configPath);
+    shellArgs << arguments << s_sessionArguments << QStringLiteral("-c") << QDir::fromNativeSeparators(config.configPath);
 
     if (s_testMode) {
         s_captured << (QStringLiteral("bash ") + shellArgs.join(QLatin1Char(' ')) + QLatin1Char(' '));
@@ -1127,9 +1138,30 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     arguments << Uvc::inputArguments(Uvc::currentApi(), settings, &audioInput);
     // known raster: scaled to the pane (an SD raster stretched to its display
     // aspect); Auto: fitted in, the rest padded black
-    const QString picture = sourceWidth > 0
+    QString picture = sourceWidth > 0
         ? QStringLiteral("scale=%1:%2:flags=fast_bilinear").arg(width).arg(height)
         : QStringLiteral("scale=%1:%2:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=%1:%2:(ow-iw)/2:(oh-ih)/2").arg(width).arg(height);
+    // an SD raster (or one not yet known) can be interlaced: idet votes on
+    // the field order frame by frame, into a file read once a second
+    m_idetVotes.clear();
+    m_idetPartial.clear();
+    m_idetOffset = 0;
+    m_idetReported.clear();
+    if (sourceWidth == 0 || PlayoutConversion::isSdRaster(sourceWidth, sourceHeight)) {
+        m_idetPath = QDir(Platform::stateDir(m_packageRoot)).filePath(QStringLiteral("VrecordQt6-uvc-fields.txt"));
+        QFile::remove(m_idetPath);
+        QString escaped = QDir::fromNativeSeparators(m_idetPath);
+        escaped.replace(QLatin1Char('\\'), QStringLiteral("\\\\")).replace(QLatin1Char(':'), QStringLiteral("\\:")).replace(QLatin1Char('\''), QStringLiteral("\\'"));
+        picture.prepend(QStringLiteral("idet,metadata=mode=print:key=lavfi.idet.single.current_frame:file='%1',").arg(escaped));
+        if (!m_idetTimer) {
+            m_idetTimer = new QTimer(this);
+            m_idetTimer->setInterval(1000);
+            connect(m_idetTimer, &QTimer::timeout, this, &BackendController::readFieldVotes);
+        }
+        m_idetTimer->start();
+    } else if (m_idetTimer) {
+        m_idetTimer->stop();
+    }
     arguments << QStringLiteral("-map") << QStringLiteral("0:v:0")
               << QStringLiteral("-vf") << picture + QStringLiteral(",setsar=1,format=bgra")
               << QStringLiteral("-an")
@@ -1157,6 +1189,43 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     m_previewDevice = settings.videoDevice;
     emit inputStatus(QStringLiteral("starting (%1) at %2x%3").arg(attempt.label).arg(width).arg(height));
     return true;
+}
+
+// idet's verdicts since the last read; over the last 500 frames, at least 60
+// determined and 85 % of them alike decide (a still picture decides nothing,
+// so the driver's field order stays)
+void BackendController::readFieldVotes() {
+    if (!m_previewUvc || !isVideoPreviewActive()) {
+        m_idetTimer->stop();
+        return;
+    }
+    QFile file(m_idetPath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    if (file.size() < m_idetOffset) {
+        m_idetOffset = 0;
+    }
+    file.seek(m_idetOffset);
+    m_idetPartial += file.readAll();
+    m_idetOffset = file.pos();
+    qsizetype start = 0;
+    for (qsizetype newline; (newline = m_idetPartial.indexOf('\n', start)) >= 0; start = newline + 1) {
+        const char verdict = Uvc::idetVerdict(m_idetPartial.mid(start, newline - start).trimmed());
+        if (verdict) {
+            m_idetVotes.append(verdict);
+        }
+    }
+    m_idetPartial.remove(0, start);
+    if (m_idetVotes.size() > 500) {
+        m_idetVotes.remove(0, m_idetVotes.size() - 500);
+    }
+    QString detail;
+    const QString order = Uvc::fieldOrderFromVotes(m_idetVotes, &detail);
+    if (!order.isEmpty() && order != m_idetReported) {
+        m_idetReported = order;
+        emit uvcFieldOrderDetected(order, detail);
+    }
 }
 
 void BackendController::followInputMode(const QString& detected) {
