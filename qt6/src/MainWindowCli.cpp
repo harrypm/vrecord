@@ -458,6 +458,48 @@ bool MainWindow::cliApply(const QString& key, const QString& value, QString* err
     return true;
 }
 
+// ---------------------------------------------------------------- commands (the table)
+
+namespace {
+struct CommandHelp {
+    const char* name;
+    const char* usage;
+    const char* help;
+};
+const CommandHelp kCommands[] = {
+    {"settings", "settings [KEY...]", "every setting: its value and the values the GUI offers now"},
+    {"get", "get KEY", "one setting's value"},
+    {"set", "set KEY=VALUE...", "set through the GUI's controls (refused like the GUI refuses)"},
+    {"save", "save", "Save Settings"},
+    {"summary", "summary", "the Summary and Validation panels"},
+    {"devices", "devices", "Refresh Devices: the DeckLink devices"},
+    {"uvc-devices", "uvc-devices", "the UVC capture devices and the chosen one's modes"},
+    {"uvc-controls", "uvc-controls [NAME=VALUE...]", "the UVC device's controls: list, or set by name"},
+    {"uvc-reset", "uvc-reset", "UVC device controls to their defaults"},
+    {"record", "record [SECONDS]", "Record (SECONDS: the recording time), then verify the file"},
+    {"passthrough", "passthrough SECONDS", "Passthrough for SECONDS"},
+    {"audio-check", "audio-check SECONDS", "Audio Check for SECONDS"},
+    {"preview", "preview SECONDS", "the live input preview for SECONDS: frames received"},
+    {"play-file", "play-file [FILE] [SECONDS]", "Play File to Output (for SECONDS, then stopped)"},
+    {"pause", "pause", "the playout's pause / resume button"},
+    {"step", "step FRAMES", "the playout step buttons (-100, -1, 1, 100 ...)"},
+    {"seek", "seek TIMECODE", "the playout timecode box (HH:MM:SS:FF)"},
+    {"stop-output", "stop-output", "Stop Output"},
+    {"test-signal", "test-signal on|off", "the Test signal output check box"},
+    {"apply-connector", "apply-connector", "apply the Video Output connector"},
+    {"deck", "deck VERB [PARAM]", "RS-422 deck: play, stop, rewind, fastforward, stepforward, stepback, eject, gototimecode TC ..."},
+    {"timecode-scan", "timecode-scan", "Scan timecode types"},
+    {"components", "components", "the installed components (Config tab)"},
+    {"update-check", "update-check", "Check for updates"},
+    {"update-install", "update-install", "Install and restart"},
+    {"wait", "wait SECONDS", "wait (plans)"},
+    {"run", "run PLAN.json", "run a plan of steps (repeat for load tests)"},
+    {"matrix", "matrix [SECONDS]", "record every codec x container x audio the GUI offers and verify each"},
+    {"parity", "parity", "list GUI controls without a command-line name (none: in parity)"},
+    {"help", "help", "this list"},
+};
+}  // namespace
+
 // ---------------------------------------------------------------- parity
 
 // every control of the window has a command-line name: a setting (bound in
@@ -491,13 +533,10 @@ QStringList MainWindow::cliParityProblems() {
             problems << QStringLiteral("setting %1 has no command-line name").arg(key);
         }
     }
+    // a button's cliAction has to be a command of the table
     QSet<QString> actions;
-    for (const QString& line : QStringList{QStringLiteral("record"), QStringLiteral("passthrough"), QStringLiteral("audio-check"),
-                                           QStringLiteral("preview"), QStringLiteral("play-file"), QStringLiteral("pause"), QStringLiteral("step"),
-                                           QStringLiteral("seek"), QStringLiteral("stop-output"), QStringLiteral("devices"), QStringLiteral("uvc-devices"),
-                                           QStringLiteral("uvc-reset"), QStringLiteral("save"), QStringLiteral("deck"), QStringLiteral("timecode-scan"),
-                                           QStringLiteral("components"), QStringLiteral("update-check"), QStringLiteral("update-install")}) {
-        actions.insert(line);
+    for (const CommandHelp& command : kCommands) {
+        actions.insert(QString::fromLatin1(command.name));
     }
     const QList<QWidget*> widgets = findChildren<QWidget*>();
     for (QWidget* w : widgets) {
@@ -803,44 +842,6 @@ int MainWindow::cliPlan(const QString& path, QJsonObject* step) {
 // ---------------------------------------------------------------- commands
 
 namespace {
-struct CommandHelp {
-    const char* name;
-    const char* usage;
-    const char* help;
-};
-const CommandHelp kCommands[] = {
-    {"settings", "settings [KEY...]", "every setting: its value and the values the GUI offers now"},
-    {"get", "get KEY", "one setting's value"},
-    {"set", "set KEY=VALUE...", "set through the GUI's controls (refused like the GUI refuses)"},
-    {"save", "save", "Save Settings"},
-    {"summary", "summary", "the Summary and Validation panels"},
-    {"devices", "devices", "Refresh Devices: the DeckLink devices"},
-    {"uvc-devices", "uvc-devices", "the UVC capture devices and the chosen one's modes"},
-    {"uvc-controls", "uvc-controls [NAME=VALUE...]", "the UVC device's controls: list, or set by name"},
-    {"uvc-reset", "uvc-reset", "UVC device controls to their defaults"},
-    {"record", "record [SECONDS]", "Record (SECONDS: the recording time), then verify the file"},
-    {"passthrough", "passthrough SECONDS", "Passthrough for SECONDS"},
-    {"audio-check", "audio-check SECONDS", "Audio Check for SECONDS"},
-    {"preview", "preview SECONDS", "the live input preview for SECONDS: frames received"},
-    {"play-file", "play-file [FILE] [SECONDS]", "Play File to Output (for SECONDS, then stopped)"},
-    {"pause", "pause", "the playout's pause / resume button"},
-    {"step", "step FRAMES", "the playout step buttons (-100, -1, 1, 100 ...)"},
-    {"seek", "seek TIMECODE", "the playout timecode box (HH:MM:SS:FF)"},
-    {"stop-output", "stop-output", "Stop Output"},
-    {"test-signal", "test-signal on|off", "the Test signal output check box"},
-    {"apply-connector", "apply-connector", "apply the Video Output connector"},
-    {"deck", "deck VERB [PARAM]", "RS-422 deck: play, stop, rewind, fastforward, stepforward, stepback, eject, gototimecode TC ..."},
-    {"timecode-scan", "timecode-scan", "Scan timecode types"},
-    {"components", "components", "the installed components (Config tab)"},
-    {"update-check", "update-check", "Check for updates"},
-    {"update-install", "update-install", "Install and restart"},
-    {"wait", "wait SECONDS", "wait (plans)"},
-    {"run", "run PLAN.json", "run a plan of steps (repeat for load tests)"},
-    {"matrix", "matrix [SECONDS]", "record every codec x container x audio the GUI offers and verify each"},
-    {"parity", "parity", "list GUI controls without a command-line name (none: in parity)"},
-    {"help", "help", "this list"},
-};
-
 void printHelp() {
     out(QStringLiteral("VrecordQt6 --cli [options] COMMAND [ARGS]\n"
                        "\n"
@@ -873,7 +874,6 @@ int MainWindow::cliCommand(const QStringList& command, QJsonObject* step) {
     QElapsedTimer clock;
     clock.start();
     m_cliErrors.clear();
-    int code = 0;
     const auto finish = [&](int result) {
         step->insert(QStringLiteral("ok"), result == 0);
         step->insert(QStringLiteral("seconds"), clock.elapsed() / 1000.0);
@@ -1259,6 +1259,7 @@ int MainWindow::runCli(const QStringList& command, const CliOptions& options) {
     // --clean: a passing run's recordings go (a failing run keeps them to look at)
     if (options.clean && failures == 0 && !runFolder.isEmpty()) {
         QDir(runFolder).removeRecursively();
+        QDir().rmdir(QFileInfo(runFolder).absolutePath());   // cli-output itself, once empty
         out(QStringLiteral("removed %1").arg(QDir::toNativeSeparators(runFolder)));
     }
     out(failures == 0 ? QStringLiteral("PASS") : QStringLiteral("FAIL: %1 step(s) failed").arg(failures));

@@ -39,18 +39,12 @@ public:
     void setLogPath(const QString& path) { m_logPath = path; }
 
     void stop();
-    // the playout was frozen: show the newest frame now (the card plays out
-    // its preroll and holds the last scheduled frame, which is this one)
-    void flushDelay() { m_flushRequested = true; }
-    qint64 framesReceived() const { return m_framesReceived.load(); }
     QImage takeFrame();
     qint64 framesDelivered() const { return m_framesDelivered.load(); }
     qint64 processId() const { return m_pid.load(); }
     bool isStreaming() const { return m_streaming.load(); }
-    QString activeLabel() const;
     QString stderrTail() const;
     int frameWidth() const { return m_width; }
-    int frameHeight() const { return m_height; }
 
 signals:
     void frameReady();                       // coalesced: call takeFrame()
@@ -79,11 +73,9 @@ private:
     std::atomic<bool> m_streaming{false};
     std::atomic<qint64> m_framesDelivered{0};
     std::atomic<qint64> m_framesReceived{0};
-    std::atomic<bool> m_flushRequested{false};
     std::atomic<qint64> m_pid{0};
     mutable QMutex m_mutex;
     QImage m_latest;
-    QString m_activeLabel;
     QByteArray m_stderrTail;
     std::deque<QImage> m_delayQueue;
     QByteArray m_stderrLine;          // partial stderr line (worker thread only)

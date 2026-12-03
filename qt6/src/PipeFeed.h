@@ -25,7 +25,6 @@ public:
     QString clientPath() const;
     void stop();
     QImage takeFrame();
-    qint64 framesReceived() const { return m_frames.load(); }
 
 signals:
     void frameReady();

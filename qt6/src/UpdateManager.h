@@ -59,7 +59,6 @@ public:
     // picks this copy's asset out of a GitHub release JSON; false + message if unusable
     static bool parseRelease(const QByteArray& json, bool portable, UpdateInfo* info, QString* message);
 
-    bool isPortable() const { return m_portable; }
     QString installKind() const { return m_portable ? QStringLiteral("portable") : QStringLiteral("installed"); }
     QString packageRoot() const { return m_packageRoot; }
 

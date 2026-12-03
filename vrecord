@@ -169,29 +169,35 @@ _windows_native_path(){
     fi
 }
 
+# Temp files: every one of a run lives in that run's own folder
+# (MAKETEMP_DIR, made below), which is removed when the script exits.
+# As mktemp did, the unique name itself is created (empty) and the name with
+# the extension is returned without being created.
 _maketemp(){
-    if [[ "${1}" ]] ; then
-        EXT="${1}"
-    else
-        EXT=""
-    fi
-    local TMPF
+    local EXT="${1:-}" TMPF
+    # pure bash (noclobber = atomic create): about 30 temp files are made at
+    # start-up, and on Windows every external program costs ~0.15 s to launch
+    # (noclobber set and put back by hand: "local -" needs bash 4.4, and
+    # macOS has 3.2)
+    local NOCLOBBER_WAS_ON=""
+    [[ "$-" == *C* ]] && NOCLOBBER_WAS_ON="Y"
+    set -C
+    while : ; do
+        TMPF="${MAKETEMP_DIR}/${RANDOM}${RANDOM}"
+        { : > "${TMPF}" ; } 2>/dev/null && break
+        [[ -d "${MAKETEMP_DIR}" ]] || { [[ -n "${NOCLOBBER_WAS_ON}" ]] || set +C ; return 1 ; }
+    done
+    [[ -n "${NOCLOBBER_WAS_ON}" ]] || set +C
+    # Windows: the native (drive-letter) form, see MAKETEMP_NATIVE_DIR
     if [[ -n "${MAKETEMP_NATIVE_DIR}" ]] ; then
-        # Windows: about 30 temp files are made at start-up and every external
-        # program costs ~0.15 s to launch under MSYS2, so create the file in
-        # pure bash (noclobber = atomic create, like mktemp) and use the
-        # native /tmp path worked out once below
-        local -
-        set -C
-        while : ; do
-            TMPF="/tmp/${MAKETEMP_PREFIX}.${RANDOM}${RANDOM}"
-            { : > "${TMPF}" ; } 2>/dev/null && break
-        done
-        TMPF="${MAKETEMP_NATIVE_DIR}${TMPF#/tmp}${EXT}"
-    else
-        TMPF="$(mktemp -q "/tmp/${MAKETEMP_PREFIX}.XXXXXX")${EXT}"
+        TMPF="${MAKETEMP_NATIVE_DIR}${TMPF#/tmp}"
     fi
-    echo "${TMPF}"
+    echo "${TMPF}${EXT}"
+}
+_remove_temp_dir(){
+    if [[ -n "${MAKETEMP_DIR}" && -d "${MAKETEMP_DIR}" && "${MAKETEMP_DIR}" == /tmp/* ]] ; then
+        rm -rf "${MAKETEMP_DIR}"
+    fi
 }
 # Native Win32 gtkdialog/ffmpeg cannot open MSYS /tmp paths: the drive-letter
 # form of /tmp, resolved once (one cygpath) for every _maketemp call
@@ -200,6 +206,13 @@ MAKETEMP_NATIVE_DIR=""
 case "$(uname -s 2>/dev/null)" in
     MINGW*|MSYS*|CYGWIN*) MAKETEMP_NATIVE_DIR="$(_windows_native_path /tmp)" ;;
 esac
+# this run's temp folder (mkdir is atomic: an existing name is never reused)
+while : ; do
+    MAKETEMP_DIR="/tmp/${MAKETEMP_PREFIX}.$$.${RANDOM}${RANDOM}"
+    mkdir -m 700 "${MAKETEMP_DIR}" 2>/dev/null && break
+    [[ -d /tmp && -w /tmp ]] || { echo "vrecord: cannot create a temp folder in /tmp" >&2 ; exit 1 ; }
+done
+trap _remove_temp_dir EXIT
 
 _process_vars_for_gtk(){
     _include_var(){

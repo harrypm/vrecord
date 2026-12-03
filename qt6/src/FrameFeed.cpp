@@ -81,11 +81,6 @@ QImage FrameFeed::takeFrame() {
     return m_latest;
 }
 
-QString FrameFeed::activeLabel() const {
-    QMutexLocker lock(&m_mutex);
-    return m_activeLabel;
-}
-
 QString FrameFeed::stderrTail() const {
     QMutexLocker lock(&m_mutex);
     return QString::fromUtf8(m_stderrTail);
@@ -189,7 +184,6 @@ void FrameFeed::run() {
         }
         {
             QMutexLocker lock(&m_mutex);
-            m_activeLabel = attempt.label;
             m_stderrTail.clear();
         }
         m_delayQueue.clear();
@@ -217,17 +211,6 @@ void FrameFeed::run() {
         QByteArray buffer;
         bool hadFrames = false;
         while (!m_stopRequested) {
-            if (m_flushRequested.exchange(false) && !m_delayQueue.empty()) {
-                const QImage newest = m_delayQueue.back();
-                m_delayQueue.clear();
-                {
-                    QMutexLocker lock(&m_mutex);
-                    m_latest = newest;
-                }
-                if (!m_pending.exchange(true)) {
-                    emit frameReady();
-                }
-            }
             if (!process.waitForReadyRead(50)) {
                 appendStderr(process.readAllStandardError());
                 if (process.state() == QProcess::NotRunning) {

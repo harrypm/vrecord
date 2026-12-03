@@ -521,10 +521,6 @@ void BackendController::setSessionArguments(const QStringList& arguments) {
     s_sessionArguments = arguments;
 }
 
-QStringList BackendController::sessionArguments() {
-    return s_sessionArguments;
-}
-
 bool BackendController::startRecord(const VrecordConfig& config, QString* errorMessage) {
     if (config.value(QStringLiteral("ID")).trimmed().isEmpty()) {
         if (errorMessage) {
@@ -1544,14 +1540,6 @@ bool BackendController::restartFileOutput(const VrecordConfig& config, QString* 
     return holding ? launchFileOutputProcess(frame, true, errorMessage) : true;
 }
 
-bool BackendController::stopFileOutput(const VrecordConfig& config, QString* errorMessage) {
-    Q_UNUSED(config);
-    const bool ok = stopManagedFileOutputInternal(errorMessage);
-    m_playbackCueFrame = 0;
-    releaseOutputClaim();
-    return ok;
-}
-
 bool BackendController::stopAllOutputs(const VrecordConfig& config, QString* errorMessage) {
     Q_UNUSED(config);
     if (!stopTestSignalInternal(errorMessage)) {
@@ -2052,33 +2040,7 @@ bool BackendController::applyVideoOutputConnection(const VrecordConfig& config, 
     return DeckLinkDiscovery::applyOutputConnection(outputDevice, connection, errorMessage);
 }
 
-bool BackendController::applyVideoInputConnection(const VrecordConfig& config, QString* errorMessage) const {
-    const QString inputDevice = config.value(QStringLiteral("DECKLINK_INPUT_CHOICE")).trimmed();
-    if (inputDevice.isEmpty()) {
-        if (errorMessage) {
-            *errorMessage = QStringLiteral("Select a DeckLink device first.");
-        }
-        return false;
-    }
-    const QString connection = config.value(QStringLiteral("VIDEO_INPUT_CHOICE")).trimmed();
-    if (!VrecordOptions::videoInputs().contains(connection)) {
-        return true;
-    }
-    return DeckLinkDiscovery::applyInputConnection(inputDevice, connection, errorMessage);
-}
-
 // ---------------------------------------------------------------- test signal
-
-bool BackendController::isTestSignalActive() const {
-    if (m_testSignalStarting || (m_testSignalFeed && m_testSignalFeed->isRunning())) {
-        return true;
-    }
-    QFile pidFile(testSignalPidPath());
-    if (!pidFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return false;
-    }
-    return pidAlive(QString::fromUtf8(pidFile.readAll()).trimmed().toLongLong());
-}
 
 bool BackendController::stopTestSignalInternal(QString* errorMessage) {
     ++m_testSignalGeneration;   // cancels a start still in its settle / verify steps

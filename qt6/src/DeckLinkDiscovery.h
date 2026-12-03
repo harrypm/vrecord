@@ -27,7 +27,6 @@ public:
     // deviceName: the ffmpeg/display name stored in the config (model names
     // from older configs still match)
     static bool applyOutputConnection(const QString& deviceName, const QString& connectionName, QString* errorMessage = nullptr);
-    static bool applyInputConnection(const QString& deviceName, const QString& connectionName, QString* errorMessage = nullptr);
     static QString activeOutputModeFourCC(const QString& deviceName, QString* errorMessage = nullptr);
     // display modes the device can play out, as ffmpeg format codes
     // ('ntsc', 'Hp50', '4k30', ...)

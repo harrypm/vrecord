@@ -113,21 +113,6 @@ inline QString fieldOrderFromVotes(const QByteArray& votes, QString* detail = nu
     return QString();
 }
 
-// setparams field_mode for the scan choice
-inline QString fieldMode(const QString& scan) {
-    if (scan.contains(QStringLiteral("top"))) {
-        return QStringLiteral("tff");
-    }
-    if (scan.contains(QStringLiteral("bottom"))) {
-        return QStringLiteral("bff");
-    }
-    return QStringLiteral("prog");
-}
-
-inline bool isCompressed(const QString& format) {
-    return format == QStringLiteral("mjpeg") || format == QStringLiteral("h264") || format == QStringLiteral("hevc");
-}
-
 // DirectShow lists codecs (vcodec=) apart from pixel formats: the packed
 // 10-bit / RGB ones (v210, r210 ...) are codecs too
 inline bool isDshowCodec(const QString& format) {

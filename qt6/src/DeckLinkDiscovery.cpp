@@ -253,10 +253,6 @@ bool DeckLinkDiscovery::applyOutputConnection(const QString& deviceName, const Q
     return applyConnection(deviceName, bmdDeckLinkConfigVideoOutputConnection, connectionName, errorMessage);
 }
 
-bool DeckLinkDiscovery::applyInputConnection(const QString& deviceName, const QString& connectionName, QString* errorMessage) {
-    return applyConnection(deviceName, bmdDeckLinkConfigVideoInputConnection, connectionName, errorMessage);
-}
-
 bool DeckLinkDiscovery::applyConnection(const QString& deviceName, std::int64_t configurationId, const QString& connectionName, QString* errorMessage) {
     const int64_t connectionMask = connectionMaskForName(connectionName);
     if (connectionMask == 0) {

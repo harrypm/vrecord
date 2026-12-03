@@ -22,8 +22,6 @@ public:
     void clearFrame(const QString& message = {});
     void setMessage(const QString& message);
     void setCaption(const QString& caption);
-    double measuredFps() const { return m_fps; }
-    QImage currentFrame() const { return m_frame; }
 
     bool hasHeightForWidth() const override { return true; }
     int heightForWidth(int width) const override;

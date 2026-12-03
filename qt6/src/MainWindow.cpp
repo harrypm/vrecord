@@ -274,10 +274,6 @@ void MainWindow::setCliMode(bool enabled) {
     s_cliMode = enabled;
 }
 
-bool MainWindow::cliMode() {
-    return s_cliMode;
-}
-
 void MainWindow::setConfigPathOverride(const QString& path) {
     s_configPathOverride = path;
 }
@@ -1441,8 +1437,6 @@ void MainWindow::buildUi() {
     m_previewRelayCheck = makeCheckBox(QStringLiteral("Relay live feed to the device output"));
     m_videoOutputDeviceCombo = new QComboBox(this);
     m_relayDeviceCombo = new QComboBox(this);
-    m_filePlayAutoCheck = makeCheckBox(QStringLiteral("Auto-detect file format (play natively)"));
-    m_filePlayAutoCheck->hide();   // folded into the output standard's "Auto" entry
     m_outputStandardCombo = makeCombo(QStringList{QStringLiteral("Auto (match file)")} + VrecordOptions::standards());
     m_outputScalingCombo = makeCombo(PlayoutConversion::scalingChoices());
     m_outputRateCombo = makeCombo(PlayoutConversion::rateChoices());
@@ -2024,7 +2018,7 @@ void MainWindow::buildUi() {
     for (auto* check : {m_enableSuffixCheck, m_mp4Check, m_frameMd5Check, m_timecodeVttCheck, m_qcToolsCheck,
                         m_dvOptionSCheck, m_dvOptionDCheck, m_dvOptionTCheck, m_dvOptionTcCheck, m_ccVttCheck,
                         m_ccSrtCheck, m_capToMp4Check, m_colorSafeCheck, m_invertPhase2Check, m_invertPhase4Check,
-                        m_previewRelayCheck, m_filePlayAutoCheck, m_testSignalOutputCheck, m_enforceAspectCheck}) {
+                        m_previewRelayCheck, m_testSignalOutputCheck, m_enforceAspectCheck}) {
         connect(check, &QCheckBox::toggled, this, updateSlots);
     }
     for (auto* radio : m_inputChoiceRadios) {
@@ -2416,7 +2410,6 @@ void MainWindow::populateFromConfig() {
     m_invertPhase2Check->setChecked(m_config.value(QStringLiteral("INVERT_PHASE_2")) == QStringLiteral("true"));
     m_invertPhase4Check->setChecked(m_config.value(QStringLiteral("INVERT_PHASE_4")) == QStringLiteral("true"));
     m_previewRelayCheck->setChecked(m_config.value(QStringLiteral("PREVIEW_RELAY_CHOICE"), QStringLiteral("true")) == QStringLiteral("true"));
-    m_filePlayAutoCheck->setChecked(m_config.value(QStringLiteral("FILEPLAY_AUTO_CHOICE"), QStringLiteral("true")) == QStringLiteral("true"));
     setChoice(m_outputStandardCombo, m_config.value(QStringLiteral("OUTPUT_STANDARD_CHOICE")), QStringLiteral("Auto (match file)"));
     setChoice(m_outputScalingCombo, m_config.value(QStringLiteral("OUTPUT_SCALING_CHOICE")), PlayoutConversion::scalingChoices().first());
     setChoice(m_outputRateCombo, m_config.value(QStringLiteral("OUTPUT_RATE_CONVERSION_CHOICE")), PlayoutConversion::rateChoices().first());
@@ -4149,7 +4142,7 @@ void MainWindow::updateDerivedState() {
                                              m_relayDeviceCombo->currentText().isEmpty() ? QStringLiteral("(none)") : m_relayDeviceCombo->currentText(),
                                              m_playFileEdit->text().trimmed().isEmpty() ? QStringLiteral("(none)") : m_playFileEdit->text().trimmed(),
                                              m_previewRelayCheck->isChecked() ? QStringLiteral("yes") : QStringLiteral("no"),
-                                             m_filePlayAutoCheck->isChecked() ? QStringLiteral("yes") : QStringLiteral("no")));
+                                             m_outputStandardCombo->currentIndex() == 0 ? QStringLiteral("yes") : QStringLiteral("no")));
     m_outputInfoText->setPlainText(QStringLiteral("Test signal: %1\nOutput device: %2\nStandard: %3\nPattern: %4\nAudio: %5\nConnector: %6")
                                        .arg(m_testSignalOutputCheck->isChecked() ? QStringLiteral("enabled") : QStringLiteral("disabled"),
                                             m_videoOutputDeviceCombo->currentText().isEmpty() ? QStringLiteral("(none)") : m_videoOutputDeviceCombo->currentText(),

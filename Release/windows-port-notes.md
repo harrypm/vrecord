@@ -100,9 +100,9 @@ Commits on `windows-port`: c14ab10 (feeds, shell-backed record, card-clocked pla
 - Shell fixes: `Hp50`/`Hp59`/`Hp60` were missing from the aspect tables ("the standard wasn't set to an expected..."), and `_frames_to_hhmmss` printed `invalid number` for times under 1 s because bc prints `.033`.
 
 ## Build and test
-- Build and deploy: `qt6/build/agent-build.cmd` (MSYS2 UCRT64, Ninja). It copies `VrecordQt6.exe`, `vsignal.exe`, `VrecordOutputTest.exe` and `vrecord` into `Release/artifacts/vrecord_windows_2026-03-03/`.
-- `VrecordQt6.exe --self-test` runs 18 checks on a throwaway config and writes `VrecordQt6-selftest.log`.
-- `qt6/tests/backend-record-test.sh -r <config>` runs the shell backend headless (`VRECORD_HEADLESS=1`, player replaced by `cat`) for machine checks.
+- Build and package: `Release/build-windows-portable.sh` (MSYS2 UCRT64), as CI does (`.github/workflows/build-windows.yml`); see BUILD.md.
+- `Vrecord.exe --self-test` runs the GUI's checks on a throwaway config and writes `VrecordQt6-selftest.log`.
+- `Vrecord.exe --cli ...` drives the GUI by name and records end to end without hardware (`--test-signal`); see `qt6/CLI.md`.
 - `vsignal probe`: driver state (connections, pass-through mode, detected input, output mode, pixel format, busy).
 - `vsignal sdktest [MODE] [SECONDS]`: colour bars straight through SDK 16 with driver-allocated frames, to tell card or cabling problems from ffmpeg ones.
 - `vsignal setout <mask>`: write and read back the output connection.

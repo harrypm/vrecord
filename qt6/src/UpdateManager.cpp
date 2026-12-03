@@ -55,10 +55,12 @@ const QString kPlatformName = QStringLiteral("Linux");
 #endif
 const QString kSumsName = QStringLiteral("SHA256SUMS.txt");
 
-// PowerShell single-quoted literal
+#ifdef Q_OS_WIN
+// PowerShell single-quoted literal (the Windows install helper script)
 QString psQuote(const QString& text) {
     return QLatin1Char('\'') + QString(text).replace(QLatin1Char('\''), QStringLiteral("''")) + QLatin1Char('\'');
 }
+#endif
 
 QString sha256OfFile(const QString& path) {
     QFile file(path);

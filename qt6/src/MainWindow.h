@@ -47,7 +47,6 @@ public:
     // buttons call, so the GUI and the command line cannot differ.
     // MainWindowCli.cpp.
     static void setCliMode(bool enabled);
-    static bool cliMode();
     // the settings file the window loads (--config / --scratch)
     static void setConfigPathOverride(const QString& path);
     struct CliOptions {
@@ -246,7 +245,6 @@ private:
     QCheckBox* m_invertPhase2Check = nullptr;
     QCheckBox* m_invertPhase4Check = nullptr;
     QCheckBox* m_previewRelayCheck = nullptr;
-    QCheckBox* m_filePlayAutoCheck = nullptr;
     QCheckBox* m_testSignalOutputCheck = nullptr;
     QLineEdit* m_mediaIdTypeEdit = nullptr;
     QLineEdit* m_webVttExtraEdit = nullptr;

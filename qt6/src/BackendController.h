@@ -36,7 +36,6 @@ public:
     // session (the command line's --test-signal passes -s: the shell's
     // built-in test signal instead of a capture device)
     static void setSessionArguments(const QStringList& arguments);
-    static QStringList sessionArguments();
     static bool testMode();
     static QStringList capturedCommands();
     static void clearCaptured();
@@ -57,16 +56,13 @@ public:
 
     // hardware output
     bool startFileOutput(const VrecordConfig& config, QString* errorMessage = nullptr);
-    bool stopFileOutput(const VrecordConfig& config, QString* errorMessage = nullptr);
     // a running playout picks up new conversion settings at the frame it is on
     bool restartFileOutput(const VrecordConfig& config, QString* errorMessage = nullptr);
     bool stopAllOutputs(const VrecordConfig& config, QString* errorMessage = nullptr);
     bool setTestSignalOutput(const VrecordConfig& config, bool enabled, QString* errorMessage = nullptr);
-    bool isTestSignalActive() const;
     // cheap (no PID-file / tasklist check): safe to call per frame
     bool isManagedTestSignalRunning() const { return m_testSignalFeed && m_testSignalFeed->isRunning(); }
     bool applyVideoOutputConnection(const VrecordConfig& config, QString* errorMessage = nullptr) const;
-    bool applyVideoInputConnection(const VrecordConfig& config, QString* errorMessage = nullptr) const;
 
     // managed file playout transport (pause holds the card on the exact frame)
     bool togglePauseFileOutput();

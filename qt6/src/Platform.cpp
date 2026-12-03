@@ -418,6 +418,7 @@ QString stateDir(const QString& packageRoot) {
     // the Windows packages are per-user folders: state lives beside the exe
     return packageRoot;
 #else
+    Q_UNUSED(packageRoot);
     // an .app bundle or a system prefix is not ours to write into
     QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     if (dir.isEmpty()) {
