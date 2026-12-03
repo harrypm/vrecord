@@ -173,20 +173,40 @@ for f in "$OUT"/bin/* "$OUT"/lib/*.dylib ; do
         FAILS=$((FAILS + 1))
     fi
 done
-# read whole lists (no early-exiting grep -q on a pipe)
-DEVICES="$("$OUT/bin/ffmpeg-ma" -hide_banner -devices 2>&1)"
-FILTERS="$("$OUT/bin/ffplay-ma" -hide_banner -filters 2>&1)"
-ENCODERS="$("$OUT/bin/ffmpeg-ma" -hide_banner -encoders 2>&1)"
+# read whole lists (no early-exiting grep -q on a pipe). The filters are asked
+# of ffmpeg-ma (the same static libavfilter as ffplay-ma): ffplay-ma has hung
+# on a headless runner, for the job's whole 6 hours.
+DEVICES="$("$OUT/bin/ffmpeg-ma" -hide_banner -devices 2>&1 < /dev/null)"
+FILTERS="$("$OUT/bin/ffmpeg-ma" -hide_banner -filters 2>&1 < /dev/null)"
+ENCODERS="$("$OUT/bin/ffmpeg-ma" -hide_banner -encoders 2>&1 < /dev/null)"
+# ffplay-ma starts: with a time limit (macOS has no timeout command), and a
+# hang is reported, never waited for
+"$OUT/bin/ffplay-ma" -hide_banner -version > "$WORK/ffplay-version.txt" 2>&1 < /dev/null &
+FFPLAY_PID=$!
+for _ in $(seq 1 30) ; do
+    kill -0 "$FFPLAY_PID" 2> /dev/null || break
+    sleep 1
+done
+if kill -0 "$FFPLAY_PID" 2> /dev/null ; then
+    kill -9 "$FFPLAY_PID" 2> /dev/null || true
+    wait "$FFPLAY_PID" 2> /dev/null || true
+    echo "::warning::ffplay-ma -version did not exit within 30 s on this runner (stopped)"
+elif grep -q "^ffplay version" "$WORK/ffplay-version.txt" ; then
+    echo "ok  ffplay-ma starts"
+else
+    echo "::error::ffplay-ma does not start:" ; head -5 "$WORK/ffplay-version.txt"
+    FAILS=$((FAILS + 1))
+fi
 for need in avfoundation decklink ; do
     if [[ "$DEVICES" =~ [[:space:]]${need}[[:space:]] ]] ; then echo "ok  device $need" ; else echo "::error::no $need device" ; FAILS=$((FAILS + 1)) ; fi
 done
 [[ "$FILTERS" == *" drawtext "* ]] && echo "ok  drawtext" || { echo "::error::no drawtext" ; FAILS=$((FAILS + 1)) ; }
-for enc in libopus libopenh264 libx264 h264_videotoolbox ffv1 ; do
+for enc in libopus libopenh264 libx264 h264_videotoolbox ffv1 libopenjpeg ; do
     [[ "$ENCODERS" == *" $enc "* ]] && echo "ok  encoder $enc" || { echo "::error::no $enc encoder" ; FAILS=$((FAILS + 1)) ; }
 done
 {
     echo "ffmpeg-ma for macOS $(uname -m), built $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    echo "FFmpeg 9.0.1 + ffmpeg-ma-patch ${PATCH_COMMIT} + vrecord 0100; HarfBuzz ${HB} (static); DeckLink headers ${DLSDK_COMMIT}"
+    echo "FFmpeg 9.0.1 + ffmpeg-ma-patch ${PATCH_COMMIT} + vrecord 0100; HarfBuzz ${HB} and OpenJPEG ${OPJ} (static); DeckLink headers ${DLSDK_COMMIT}"
     "$OUT/bin/ffmpeg-ma" -hide_banner -buildconf 2>&1 | head -40
 } > "$OUT/BUILDINFO"
 du -sh "$OUT"

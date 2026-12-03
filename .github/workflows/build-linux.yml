@@ -48,7 +48,7 @@ jobs:
             libasound2-dev libpulse-dev squashfs-tools libxml2-dev libxslt1-dev libgd-dev \
             liblua5.2-dev python3-jinja2 libx11-dev libxext-dev libxv-dev libxrandr-dev \
             libxinerama-dev libxss-dev libxpresent-dev libegl-dev libwayland-dev wayland-protocols \
-            libdrm-dev libuchardet-dev
+            libdrm-dev libuchardet-dev libvulkan-dev
           # homebrew-on-linux for ffmpeg-ma (mediaarea tap) and a VENDORED
           # GUI stack. Two annotations were seen here:
           # 1. 'gtk+ has been deprecated ... disabled 2027-08-28' - FIXED by

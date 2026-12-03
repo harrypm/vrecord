@@ -54,6 +54,8 @@
 #   libgd-dev liblua5.2-dev python3-jinja2 libx11-dev libxext-dev libxv-dev
 #   libxkbcommon-dev libxrandr-dev libxinerama-dev libxss-dev libxpresent-dev
 #   libegl-dev libwayland-dev wayland-protocols libdrm-dev libuchardet-dev
+#   libvulkan-dev (headers only: libplacebo compiles its Vulkan stubs even
+#   with Vulkan disabled; nothing links libvulkan)
 set -euo pipefail
 [[ "$(uname -s)" == Linux ]] || { echo "ERROR: Linux only" >&2 ; exit 1 ; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -344,6 +346,8 @@ PKGCONFIG
 
     PL=7.387.0
     step "libplacebo $PL (static)"
+    # its Vulkan stubs include <vulkan/vulkan.h> although Vulkan is disabled
+    pkg-config --exists vulkan || { echo "::error::Vulkan headers not found (install libvulkan-dev)" ; exit 1 ; }
     fetch "https://github.com/haasn/libplacebo/archive/refs/tags/v${PL}.tar.gz" "libplacebo-${PL}.tar.gz" \
           f9e62d3774a9c4cfd198ec3abaa88294aaade2e31c04d5ab02bcf4abc98b1df5
     # its git submodules, at the commits v7.387.0 pins (Jinja2: the system's)

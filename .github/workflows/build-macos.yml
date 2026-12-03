@@ -41,6 +41,9 @@ jobs:
         # Apple Silicon); see Release/Release_Mac.sh.
         include: ${{ fromJSON(inputs.all_arches && '[{"arch":"x86_64","runner":"macos-15-intel"},{"arch":"arm64","runner":"macos-15"},{"arch":"universal","runner":"macos-15"}]' || '[{"arch":"x86_64","runner":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.runner }}
+    # a stuck step must not hold a runner for the 6-hour default (a hanging
+    # ffplay-ma check once did); a full build takes about 40 minutes
+    timeout-minutes: 120
     env:
       ARCH: ${{ matrix.arch }}
     steps:
