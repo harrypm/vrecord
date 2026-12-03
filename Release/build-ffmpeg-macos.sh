@@ -119,6 +119,11 @@ export PKG_CONFIG_PATH="$WORK/deps/lib/pkgconfig:$BREW/lib/pkgconfig:$BREW/opt/l
     --enable-libopus \
     || { tail -40 ffbuild/config.log ; exit 1 ; }
 step "make"
+# macOS file systems ignore case and FFmpeg compiles with -I. : the C++
+# standard header <version> (pulled in by libc++'s <atomic> in the DeckLink
+# sources) would resolve to FFmpeg's top-level VERSION file. Without it,
+# ffbuild/version.sh takes the version from RELEASE (9.0.1).
+[[ -f VERSION ]] && mv -f VERSION VERSION.txt
 make -j"$JOBS"
 make install
 
