@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# Build ffmpeg-ma for macOS, self-contained, for the vrecord packages.
+#
+# Source: FFmpeg 9.0.1 + MediaArea's ffmpeg-ma patch set (pinned, the same as
+# the Windows build: Release/vendor/ffmpeg-ma) + vrecord's DeckLink patch
+# (its Windows parts are #ifdef _WIN32).
+#
+# Unlike MediaArea's static macOS build (configured --disable-autodetect, so
+# without AVFoundation), this one has the macOS capture frameworks:
+# AVFoundation (UVC / USB capture devices), AudioToolbox, VideoToolbox - next
+# to DeckLink, drawtext (FreeType + HarfBuzz + FriBidi), SDL2 for ffplay,
+# libx264 / libopenh264 and libopus.
+#
+# Self-contained: libav* are static; HarfBuzz is built static (minimal: no
+# GLib / ICU / Cairo); the Homebrew libraries it still links (FreeType, SDL2,
+# x264, openh264, opus, fribidi, libpng, brotli ...) are copied into lib/ and
+# relinked to @loader_path/../lib by dylibbundler, then ad-hoc signed. The
+# result needs no Homebrew at runtime.
+#
+#   bash Release/build-ffmpeg-macos.sh [OUT_DIR]
+#     OUT_DIR (default $HOME/vrecord-build/ffmpeg-ma-macos):
+#       bin/ffmpeg-ma bin/ffplay-ma bin/ffprobe-ma  lib/*.dylib  BUILDINFO
+#
+# Build tools / libraries (CI installs them):
+#   brew install pkg-config nasm meson ninja sdl2 freetype fribidi x264 openh264 opus dylibbundler
+#
+# Every download is pinned by sha256; VRECORD_BUILD/downloads keeps them.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+B="${VRECORD_BUILD:-$HOME/vrecord-build}"
+OUT="${1:-$B/ffmpeg-ma-macos}"
+WORK="$B/ffmpeg-macos-work"
+DL="$B/downloads"
+mkdir -p "$DL" "$WORK"
+JOBS="$(sysctl -n hw.ncpu)"
+BREW="$(brew --prefix)"
+
+fetch() {   # fetch <url> <file> <sha256>
+    local url="$1" file="$DL/$2" sum="$3"
+    if [[ ! -f "$file" ]] || ! echo "$sum  $file" | shasum -a 256 -c --status ; then
+        curl -fL --retry 3 --retry-delay 5 "$url" -o "$file.part"
+        mv -f "$file.part" "$file"
+    fi
+    if ! echo "$sum  $file" | shasum -a 256 -c --status ; then
+        echo "::error::checksum mismatch for $2 ($(shasum -a 256 "$file" | cut -c1-64))"
+        exit 1
+    fi
+}
+step() { echo "=== $* ===" ; }
+
+# ---------------------------------------------------------------- DeckLink headers
+# MediaArea/decklink-sdk-headers (the headers Release_Mac.sh clones), pinned
+DLSDK_COMMIT=27a47e3872c58a25418701aadab448b9e6bedcd3
+step "DeckLink SDK headers ${DLSDK_COMMIT:0:12}"
+fetch "https://github.com/MediaArea/decklink-sdk-headers/archive/${DLSDK_COMMIT}.tar.gz" \
+      "decklink-sdk-headers-${DLSDK_COMMIT}.tar.gz" aafdf6592ae3f12fbcb368a8c95e0ae801c8866bca9ac43093680730603bbbc4
+rm -rf "$WORK/decklink-sdk-headers-${DLSDK_COMMIT}"
+tar -xzf "$DL/decklink-sdk-headers-${DLSDK_COMMIT}.tar.gz" -C "$WORK"
+SDK="$WORK/decklink-sdk-headers-${DLSDK_COMMIT}/DeckLinkSDK/Mac/include"
+[[ -f "$SDK/DeckLinkAPI.h" ]] || { echo "::error::no DeckLinkAPI.h in $SDK" ; exit 1 ; }
+
+# ---------------------------------------------------------------- HarfBuzz (static, minimal)
+HB=11.2.1
+step "HarfBuzz $HB (static)"
+fetch "https://github.com/harfbuzz/harfbuzz/releases/download/${HB}/harfbuzz-${HB}.tar.xz" \
+      "harfbuzz-${HB}.tar.xz" 093714c8548a285094685f0bdc999e202d666b59eeb3df2ff921ab68b8336a49
+rm -rf "$WORK/harfbuzz-${HB}" "$WORK/deps"
+tar -xJf "$DL/harfbuzz-${HB}.tar.xz" -C "$WORK"
+(
+    cd "$WORK/harfbuzz-${HB}"
+    meson setup build --prefix="$WORK/deps" --libdir=lib --buildtype=release --default-library=static \
+        -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled -Dcairo=disabled -Dchafa=disabled \
+        -Dicu=disabled -Dgraphite2=disabled -Dtests=disabled -Ddocs=disabled -Dintrospection=disabled \
+        -Dutilities=disabled -Dbenchmark=disabled
+    meson compile -C build
+    meson install -C build
+)
+
+# ---------------------------------------------------------------- FFmpeg 9.0.1 + ffmpeg-ma patches
+step "FFmpeg 9.0.1 + ffmpeg-ma patches"
+fetch "https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz" ffmpeg-9.0.1.tar.xz \
+      cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635
+rm -rf "$WORK/ffmpeg-9.0.1"
+tar -xJf "$DL/ffmpeg-9.0.1.tar.xz" -C "$WORK"
+PATCH_COMMIT="$(cat "$ROOT/Release/vendor/ffmpeg-ma/PATCH_COMMIT")"
+while read -r name sum ; do
+    [[ -z "$name" || "$name" == \#* ]] && continue
+    fetch "https://raw.githubusercontent.com/MediaArea/ffmpeg-ma-patch/${PATCH_COMMIT}/${name}" "$name" "$sum"
+    (cd "$WORK/ffmpeg-9.0.1" && patch -p1 -N -s -i "$DL/$name")
+done < "$ROOT/Release/vendor/ffmpeg-ma/series"
+for p in "$ROOT"/Release/vendor/ffmpeg-ma/0100-*.patch ; do
+    (cd "$WORK/ffmpeg-9.0.1" && patch -p1 -N -s -i "$p")
+done
+
+step "configure"
+cd "$WORK/ffmpeg-9.0.1"
+export PKG_CONFIG_PATH="$WORK/deps/lib/pkgconfig:$BREW/lib/pkgconfig:$BREW/opt/libpng/lib/pkgconfig"
+./configure \
+    --prefix="$WORK/install" \
+    --enable-gpl \
+    --disable-debug \
+    --disable-doc \
+    --enable-static \
+    --disable-shared \
+    --pkg-config-flags=--static \
+    --enable-decklink \
+    --extra-cflags="-I$SDK" \
+    --extra-cxxflags="-I$SDK" \
+    --extra-ldflags="-Wl,-headerpad_max_install_names" \
+    --enable-avfoundation \
+    --enable-audiotoolbox \
+    --enable-videotoolbox \
+    --enable-sdl2 \
+    --enable-libx264 \
+    --enable-libopenh264 \
+    --enable-libfreetype \
+    --enable-libharfbuzz \
+    --enable-libfribidi \
+    --enable-libopus \
+    || { tail -40 ffbuild/config.log ; exit 1 ; }
+step "make"
+make -j"$JOBS"
+make install
+
+# ---------------------------------------------------------------- self-contained bundle
+step "bundle into $OUT"
+rm -rf "$OUT"
+mkdir -p "$OUT/bin" "$OUT/lib"
+for prog in ffmpeg ffplay ffprobe ; do
+    cp -f "$WORK/install/bin/$prog" "$OUT/bin/${prog}-ma"
+done
+dylibbundler -of -b -cd \
+    -x "$OUT/bin/ffmpeg-ma" -x "$OUT/bin/ffplay-ma" -x "$OUT/bin/ffprobe-ma" \
+    -d "$OUT/lib" -p "@loader_path/../lib/"
+# relinked files lost their signatures: ad-hoc sign again (arm64 refuses unsigned code)
+for f in "$OUT"/lib/*.dylib "$OUT"/bin/* ; do
+    [[ -f "$f" ]] && codesign --force -s - "$f"
+done
+
+# ---------------------------------------------------------------- checks
+step "checks"
+FAILS=0
+for f in "$OUT"/bin/* "$OUT"/lib/*.dylib ; do
+    [[ -f "$f" ]] || continue
+    if otool -L "$f" | tail -n +2 | grep -E "^[[:space:]]*(/usr/local/|/opt/homebrew/)" > /dev/null ; then
+        echo "::error::$(basename "$f") still loads a Homebrew library:" ; otool -L "$f" | grep -E "(/usr/local/|/opt/homebrew/)"
+        FAILS=$((FAILS + 1))
+    fi
+done
+# read whole lists (no early-exiting grep -q on a pipe)
+DEVICES="$("$OUT/bin/ffmpeg-ma" -hide_banner -devices 2>&1)"
+FILTERS="$("$OUT/bin/ffplay-ma" -hide_banner -filters 2>&1)"
+ENCODERS="$("$OUT/bin/ffmpeg-ma" -hide_banner -encoders 2>&1)"
+for need in avfoundation decklink ; do
+    if [[ "$DEVICES" =~ [[:space:]]${need}[[:space:]] ]] ; then echo "ok  device $need" ; else echo "::error::no $need device" ; FAILS=$((FAILS + 1)) ; fi
+done
+[[ "$FILTERS" == *" drawtext "* ]] && echo "ok  drawtext" || { echo "::error::no drawtext" ; FAILS=$((FAILS + 1)) ; }
+for enc in libopus libopenh264 libx264 h264_videotoolbox ffv1 ; do
+    [[ "$ENCODERS" == *" $enc "* ]] && echo "ok  encoder $enc" || { echo "::error::no $enc encoder" ; FAILS=$((FAILS + 1)) ; }
+done
+{
+    echo "ffmpeg-ma for macOS $(uname -m), built $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "FFmpeg 9.0.1 + ffmpeg-ma-patch ${PATCH_COMMIT} + vrecord 0100; HarfBuzz ${HB} (static); DeckLink headers ${DLSDK_COMMIT}"
+    "$OUT/bin/ffmpeg-ma" -hide_banner -buildconf 2>&1 | head -40
+} > "$OUT/BUILDINFO"
+du -sh "$OUT"
+exit $(( FAILS > 0 ? 1 : 0 ))

@@ -53,6 +53,42 @@ jobs:
           brew install bison flex texinfo libxml2 libxslt automake autoconf
           # the Qt6 frontend (per-architecture builds; Homebrew's Qt is single-arch)
           if [ "$ARCH" != universal ] ; then brew install cmake ninja qtbase ; fi
+          # vrecord's own ffmpeg-ma (Release/build-ffmpeg-macos.sh): its build
+          # tools + the libraries it bundles
+          if [ "$ARCH" != universal ] ; then
+            brew install pkg-config nasm meson sdl2 freetype fribidi x264 openh264 opus dylibbundler
+          fi
+
+      # ffmpeg-ma with AVFoundation (UVC devices) + DeckLink, self-contained
+      # (MediaArea's static macOS build has no AVFoundation). Per architecture;
+      # the universal package carries only the GTK app and keeps MediaArea's.
+      # Cached on the recipe: pinned sources, patch set, build script.
+      - name: Restore ffmpeg-ma (macOS build)
+        if: matrix.arch != 'universal'
+        id: ffmpeg-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/vrecord-build/ffmpeg-ma-macos
+          key: ffmpeg-ma-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ hashFiles('Release/build-ffmpeg-macos.sh', 'Release/vendor/ffmpeg-ma/**') }}
+
+      - name: Build ffmpeg-ma (macOS, AVFoundation + DeckLink)
+        if: matrix.arch != 'universal' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: bash Release/build-ffmpeg-macos.sh "$HOME/vrecord-build/ffmpeg-ma-macos"
+
+      - name: Save ffmpeg-ma (macOS build)
+        if: matrix.arch != 'universal' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/vrecord-build/ffmpeg-ma-macos
+          key: ffmpeg-ma-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ hashFiles('Release/build-ffmpeg-macos.sh', 'Release/vendor/ffmpeg-ma/**') }}
+
+      - name: Use the macOS ffmpeg-ma
+        if: matrix.arch != 'universal'
+        run: |
+          D="$HOME/vrecord-build/ffmpeg-ma-macos"
+          test -x "$D/bin/ffmpeg-ma" || { echo "::error::no ffmpeg-ma in $D" ; exit 1 ; }
+          head -2 "$D/BUILDINFO"
+          echo "VRECORD_FFMPEG_MA_DIR=$D" >> "$GITHUB_ENV"
 
       - name: Build vrecord .pkg and .dmg (Release_Mac.sh)
         env:

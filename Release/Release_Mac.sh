@@ -107,7 +107,17 @@ popd
 
 #-----------------------------------------------------------------------
 # Get ffmpeg-ma
+# VRECORD_FFMPEG_MA_DIR: vrecord's own build (Release/build-ffmpeg-macos.sh):
+# AVFoundation for UVC devices + DeckLink, its libraries in lib/ (loaded from
+# @loader_path/../lib). Without it: MediaArea's static universal build, which
+# has DeckLink but no AVFoundation (no UVC capture).
 pushd "${release_directory}/"
+if [[ -n "${VRECORD_FFMPEG_MA_DIR:-}" && -x "${VRECORD_FFMPEG_MA_DIR}/bin/ffmpeg-ma" ]] ; then
+    mkdir -p vrecord_ROOT/usr/local/lib/vrecord/bin vrecord_ROOT/usr/local/lib/vrecord/lib
+    cp -a "${VRECORD_FFMPEG_MA_DIR}"/bin/ffmpeg-ma "${VRECORD_FFMPEG_MA_DIR}"/bin/ffplay-ma "${VRECORD_FFMPEG_MA_DIR}"/bin/ffprobe-ma vrecord_ROOT/usr/local/lib/vrecord/bin/
+    cp -a "${VRECORD_FFMPEG_MA_DIR}"/lib/. vrecord_ROOT/usr/local/lib/vrecord/lib/
+    echo "ffmpeg-ma: ${VRECORD_FFMPEG_MA_DIR} ($(head -n 1 "${VRECORD_FFMPEG_MA_DIR}/BUILDINFO" 2>/dev/null))"
+else
     curl -LO "https://mediaarea.net/download/snapshots/binary/ffmpeg/latest/FFmpeg_Bin_Latest_Mac_Static_universal.zip"
     # bin/ffprobe is also bundled (as ffprobe-ma): vrecord requires it and a
     # non-brew install has no other source for it.
@@ -115,6 +125,7 @@ pushd "${release_directory}/"
     mv vrecord_ROOT/usr/local/lib/vrecord/bin/ffmpeg vrecord_ROOT/usr/local/lib/vrecord/bin/ffmpeg-ma
     mv vrecord_ROOT/usr/local/lib/vrecord/bin/ffplay vrecord_ROOT/usr/local/lib/vrecord/bin/ffplay-ma
     mv vrecord_ROOT/usr/local/lib/vrecord/bin/ffprobe vrecord_ROOT/usr/local/lib/vrecord/bin/ffprobe-ma
+fi
 popd
 
 
