@@ -2224,6 +2224,7 @@ void MainWindow::populateFromConfig() {
     m_populating = true;
     const auto done = qScopeGuard([this] {
         m_populating = false;
+        m_configLoaded = true;
         updateRecordTarget();
     });
     m_idEdit->setText(m_config.value(QStringLiteral("ID")));
@@ -2324,12 +2325,17 @@ void MainWindow::populateFromConfig() {
         setChoice(m_uvcScanCombo, m_config.value(QStringLiteral("UVC_SCAN_CHOICE")), Uvc::scanChoices().first());
         setChoice(m_uvcRecordCombo, m_config.value(QStringLiteral("UVC_RECORD_CHOICE")), Uvc::recordChoices().first());
     }
-    m_testSignalOutputCheck->setChecked(m_config.value(QStringLiteral("TEST_SIGNAL_OUTPUT_CHOICE")) == QStringLiteral("true"));
+    // the test signal is not restarted on launch (as in the GTK frontend), so
+    // the tick starts clear: it shows what the card is doing, not last session
+    m_testSignalOutputCheck->setChecked(false);
     m_mediaIdTypeEdit->setText(m_config.value(QStringLiteral("MEDIA_ID_TYPE")));
     m_webVttExtraEdit->setText(m_config.value(QStringLiteral("WEBVTT_EXTRA")));
 }
 
 void MainWindow::syncConfigFromUi() {
+    if (!m_configLoaded) {
+        return;
+    }
     m_config.setValue(QStringLiteral("ID"), m_idEdit->text().trimmed());
     m_config.setValue(QStringLiteral("DIR"), m_dirEdit->text().trimmed());
     m_config.setValue(QStringLiteral("LOGDIR"), m_logDirEdit->text().trimmed());

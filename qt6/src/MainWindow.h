@@ -245,6 +245,10 @@ private:
     QMap<QString, QRadioButton*> m_inputChoiceRadios;
     QStringList m_selfTestResults;
     bool m_populating = false;
+    // false until populateFromConfig() has run: widget signals fired while
+    // buildUi() creates the widgets must not copy their defaults over the
+    // loaded config (they reset the test pattern / output standard)
+    bool m_configLoaded = false;
     QComboBox* m_captureChannelsCombo = nullptr;
     QCheckBox* m_ffplayMonitorCheck = nullptr;
     QComboBox* m_ffplayAspectCombo = nullptr;

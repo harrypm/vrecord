@@ -2031,13 +2031,19 @@ bool BackendController::stopTestSignalInternal(QString* errorMessage) {
     return true;
 }
 
-// the test signal goes out in the output standard; on Auto it follows the
-// capture Standard (what the deck/monitor chain is set up for)
+// the test signal goes out in the output standard; on Auto, in the
+// pattern's own standard (EBU bars: PAL), else the capture Standard (what
+// the deck/monitor chain is set up for)
 VideoMode BackendController::outputModeForTestSignal(const VrecordConfig& config) const {
     const QString outputStandard = config.value(QStringLiteral("OUTPUT_STANDARD_CHOICE")).trimmed();
     VideoMode mode;
     if (!outputStandard.isEmpty() && !outputStandard.startsWith(QStringLiteral("Auto"))) {
         mode = VideoModes::forStandard(outputStandard);
+    }
+    // Auto: a pattern that belongs to one standard goes out in it - EBU bars
+    // are 625-line PAL bars, whatever the capture Standard is
+    if (!mode.isValid() && isEbuPattern(config.value(QStringLiteral("TEST_SIGNAL_PATTERN_CHOICE")))) {
+        mode = VideoModes::forStandard(QStringLiteral("PAL"));
     }
     if (!mode.isValid()) {
         mode = VideoModes::forStandard(config.value(QStringLiteral("STANDARD_CHOICE")).trimmed());
