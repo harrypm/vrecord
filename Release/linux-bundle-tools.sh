@@ -18,7 +18,7 @@
 # the system's or the bundled glibc's.
 # Used by build-deb.sh / build-appimage.sh (GTK) and build-qt6-linux.sh (Qt6).
 #
-# usage: linux-bundle-tools.sh <prefix>
+# usage: [REQUIRE_ALL_TOOLS=1] [VENDORED_TOOLS=<bin dir>] linux-bundle-tools.sh <prefix>
 set -euo pipefail
 
 PREFIX="${1:?usage: $0 <prefix>}"
@@ -62,8 +62,19 @@ for BIN in ffmpeg-ma ffplay-ma ffprobe-ma gtkdialog mpv mediaconch mediainfo \
            dvrescue dvpackager deckcontrol timecodexml2webvtt; do
     BINPATH="$(command -v "$BIN" 2> /dev/null || true)"
     if [ -z "$BINPATH" ]; then
+        # REQUIRE_ALL_TOOLS (the Qt6 packages): every tool is bundled
+        if [ -n "${REQUIRE_ALL_TOOLS:-}" ]; then
+            echo "ERROR: $BIN not found: the package must bundle every tool (Release/build-linux-deps.sh)" >&2
+            exit 1
+        fi
         echo "note: $BIN not found, not bundled"
         continue
+    fi
+    # VENDORED_TOOLS=<dir> (the Qt6 packages): only build-linux-deps.sh's
+    # tools, never a copy from apt / Homebrew that PATH happened to find
+    if [ -n "${VENDORED_TOOLS:-}" ] && [ "$(dirname "$BINPATH")" != "$VENDORED_TOOLS" ]; then
+        echo "ERROR: $BIN is $BINPATH, not the vendored one in $VENDORED_TOOLS" >&2
+        exit 1
     fi
     # -L: brew's bin/ holds symlinks into the Cellar
     if [ "$OWN_GLIBC" = 1 ] && is_elf "$BINPATH" && [[ "$(interp_of "$(readlink -f "$BINPATH")")" == *linuxbrew* ]]; then
@@ -76,9 +87,28 @@ for BIN in ffmpeg-ma ffplay-ma ffprobe-ma gtkdialog mpv mediaconch mediainfo \
     fi
 done
 
-# cowsay is a perl script that reads its cows from brew's share/
-if [ -f "$BIN_DIR/cowsay" ] && command -v brew > /dev/null; then
-    COWS="$(brew --prefix cowsay 2> /dev/null)/share/cowsay/cows"
+# self-contained tool trees (build-linux-deps.sh's opt/: MKVToolNix with the
+# libraries it ships), which the wrappers copied above run from ../opt. They
+# keep their own libraries apart from lib/ (an older GLib / ICU there would
+# shadow the system's for the other tools)
+for BIN in mkvmerge ffmpeg-ma; do
+    BINPATH="$(command -v "$BIN" 2> /dev/null || true)"
+    [ -n "$BINPATH" ] || continue
+    OPT="$(dirname "$(readlink -f "$BINPATH")")/../opt"
+    if [ -d "$OPT" ]; then
+        mkdir -p "$V/opt"
+        cp -a "$OPT/." "$V/opt/"
+        break
+    fi
+done
+
+# cowsay is a perl script that reads its cows from its share/: next to the
+# bundled cowsay (build-linux-deps.sh's tree), else brew's
+if [ -f "$BIN_DIR/cowsay" ]; then
+    COWS="$(dirname "$(readlink -f "$(command -v cowsay)")")/../share/cowsay/cows"
+    if [ ! -d "$COWS" ] && command -v brew > /dev/null; then
+        COWS="$(brew --prefix cowsay 2> /dev/null)/share/cowsay/cows"
+    fi
     if [ -d "$COWS" ]; then
         mkdir -p "$V/share/cows"
         cp -r "$COWS/." "$V/share/cows/"

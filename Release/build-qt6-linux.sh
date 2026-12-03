@@ -12,8 +12,9 @@
 #
 # Needs: QT6_BUILD = the CMake build folder of qt6/ (VrecordQt6, vsignal),
 #        QMAKE     = the qmake of the Qt it was built with (default: qmake6 /
-#                    qmake on PATH), patchelf, curl, and the runtime tools on
-#                    PATH (see linux-bundle-tools.sh).
+#                    qmake on PATH), patchelf, curl, and ALL the runtime tools
+#                    first on PATH: Release/build-linux-deps.sh's bin/ (a missing
+#                    tool fails the build: the packages are complete).
 # Options: NO_APPIMAGE=1 / NO_DEB=1 to skip one of them.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -98,7 +99,11 @@ for S in vrecord vtest vplay; do
 done
 cp -r "$REPO_DIR/Resources/." "$APPDIR/usr/share/vrecord/Resources/"
 cp "$REPO_DIR/vrecord.1" "$REPO_DIR/vtest.1" "$APPDIR/usr/share/man/man1/" 2> /dev/null || true
-bash "$RELEASE_DIR/linux-bundle-tools.sh" "$APPDIR/usr"
+# the vendored tools only (Release/build-linux-deps.sh), every one of them
+VENDORED_TOOLS="${VENDORED_TOOLS:-${VRECORD_BUILD:-$HOME/vrecord-build}/linux-deps/bin}"
+[ -x "$VENDORED_TOOLS/ffmpeg-ma" ] || { echo "ERROR: no vendored tools in $VENDORED_TOOLS: run Release/build-linux-deps.sh" >&2; exit 1; }
+PATH="$VENDORED_TOOLS:$PATH" REQUIRE_ALL_TOOLS=1 VENDORED_TOOLS="$VENDORED_TOOLS" \
+    bash "$RELEASE_DIR/linux-bundle-tools.sh" "$APPDIR/usr"
 
 # --- AppRun: the entry point of the AppImage, and of /opt/vrecord-qt6 ---
 rm -f "$APPDIR/AppRun"

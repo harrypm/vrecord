@@ -1,6 +1,8 @@
 #!/bin/bash
 # Local Linux build of the Qt6 frontend, the same steps as CI's Linux job
 # (.github/workflows/build-linux.yml), on this machine only:
+#   0. the runtime tools from pinned sources, cached (Release/build-linux-deps.sh:
+#      ffmpeg-ma, gtkdialog, deckcontrol, dvrescue, ...) - no Homebrew
 #   1. configure + build qt6/ (VrecordQt6, vsignal) into qt6/build
 #   2. run the GUI self-test (offscreen, no capture hardware needed)
 #   3. package the self-contained AppImage and .deb (Release/build-qt6-linux.sh)
@@ -15,21 +17,24 @@
 #   NO_APPIMAGE=1 / NO_DEB=1  skip one of the packages
 #
 # Needs: cmake, ninja, a C++ compiler, Qt 6 (>= 6.2) development files,
-# patchelf, curl, and the runtime tools (ffmpeg-ma, gtkdialog, ... - Homebrew
-# or the system; see Release/linux-bundle-tools.sh). The packages' glibc
-# floor is this machine's: build on the oldest distribution you support.
+# patchelf, curl and the build packages listed in Release/build-linux-deps.sh
+# (no tool comes from apt or Homebrew). VRECORD_BUILD (default ~/vrecord-build) holds
+# the tool cache and downloads. The packages' glibc floor is this machine's:
+# build on the oldest distribution you support.
 set -euo pipefail
 [ "$(uname -s)" = "Linux" ] || { echo "ERROR: this script builds the Linux packages and runs on Linux only" >&2; exit 1; }
 cd "$(dirname "$0")/.."
 REPO="$(pwd)"
 BREW=/home/linuxbrew/.linuxbrew
 
-# build WITHOUT Homebrew on PATH: its libraries need brew's glibc, and CMake
-# searches <PATH entry>/../lib (brew's libEGL / glib would get linked)
+# nothing of Homebrew: not for the build (its libraries need brew's glibc, and
+# CMake searches <PATH entry>/../lib), not for the bundled tools
 CLEAN_PATH="$(echo "$PATH" | tr ':' '\n' | grep -v linuxbrew | paste -sd: -)"
-# the tools for the self-test and the bundle: brew's bin LAST, so ldd,
-# patchelf and the compilers stay the system's
-TOOLS_PATH="$CLEAN_PATH:$BREW/bin"
+
+# --- 0. the runtime tools, built once from pinned sources and cached ---
+DEPS="${VRECORD_BUILD:-$HOME/vrecord-build}/linux-deps"
+PATH="$CLEAN_PATH" bash Release/build-linux-deps.sh "$DEPS"
+TOOLS_PATH="$DEPS/bin:$CLEAN_PATH"
 
 # --- Qt ---
 if [ -n "${QT_ROOT_DIR:-}" ]; then
@@ -42,11 +47,8 @@ fi
 [ -x "$QMAKE" ] || { echo "ERROR: no Qt 6 qmake found (install qt6-base-dev, or set QT_ROOT_DIR)" >&2; exit 1; }
 echo "Qt: $("$QMAKE" -query QT_VERSION) ($QMAKE)"
 
-# --- DeckLink SDK headers: the mirror checkout, never Homebrew's formula
-# (an old decklinksdk lacks IDeckLinkProfileAttributes) ---
-SDK="$REPO/Release/decklink-sdk-headers/DeckLinkSDK/Linux/include"
-[ -f "$SDK/DeckLinkAPI.h" ] \
-    || git clone --depth 1 https://github.com/MediaArea/decklink-sdk-headers.git "$REPO/Release/decklink-sdk-headers"
+# --- DeckLink SDK headers: the pinned copy build-linux-deps.sh unpacked ---
+SDK="$DEPS/include/decklink"
 
 # --- 1. build ---
 PATH="$CLEAN_PATH" cmake -S qt6 -B qt6/build -G Ninja -DCMAKE_BUILD_TYPE=Release \

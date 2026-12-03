@@ -104,6 +104,24 @@ One script builds, self-tests and packages the Qt6 frontend on a Linux machine:
 
 It runs the same steps as CI. It builds against the system Qt 6 (`qt6-base-dev`), or against `QT_ROOT_DIR=<prefix>` (CI uses Qt 6.8.3 from aqt), keeping Homebrew off the build PATH. It runs the GUI self-test, packages the self-contained AppImage and `.deb` (`Release/build-qt6-linux.sh`: backend, tools and Qt bundled), and self-tests both packages from a clean environment. `NO_PACKAGE=1` stops after the build; `NO_APPIMAGE=1` / `NO_DEB=1` skip one package. The packages require this machine's glibc, so build on the oldest distribution you support. Run the build from the checkout with `VRECORD_PACKAGE_ROOT=$PWD qt6/build/VrecordQt6`.
 
+Every tool in the Qt6 packages is vendored: `Release/build-linux-deps.sh` builds it from a sha256-pinned source, or unpacks a pinned upstream binary, into `~/vrecord-build/linux-deps`. Neither Homebrew nor apt supplies any shipped binary; apt provides only the build packages listed at the top of the script. Each tool is built once and then cached, and CI caches the folder keyed on the script and `Release/vendor/**`.
+
+| Tool | Version | Source |
+|---|---|---|
+| ffmpeg-ma, ffplay-ma, ffprobe-ma | FFmpeg 9.0.1 + ffmpeg-ma patch set | built (DeckLink, drawtext, VAAPI / VDPAU / NVDEC, ALSA / Pulse / V4L2) |
+| DeckLink SDK headers | MediaArea/decklink-sdk-headers 27a47e38 | pinned archive |
+| mpv | 0.42.0 + libplacebo 7.387.0 | built against the libav\* above (Meson 1.12.1) |
+| gtkdialog | 0.8.5e | built (GTK2) |
+| MediaInfo CLI | 26.05 | built (MediaArea FromSource) |
+| MediaConch CLI | 25.04 | built (MediaArea FromSource) |
+| dvrescue, dvpackager | 24.07, vendored script | built (MediaArea FromSource) |
+| deckcontrol | 0.6 | built |
+| xmlstarlet | 1.6.1 | built |
+| gnuplot | 6.0.3 | built (gd terminals) |
+| cowsay | 3.8.4 | built |
+| timecodexml2webvtt | 0.2 | built |
+| mkvmerge, mkvinfo, mkvextract, mkvpropedit | MKVToolNix 103.0 | upstream AppImage, unpacked with its libraries |
+
 ### GTK
 
 ```

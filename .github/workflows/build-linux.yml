@@ -42,7 +42,13 @@ jobs:
             cmake ninja-build libgl-dev patchelf libopengl0 libegl1 \
             libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
-            libxcb-xfixes0 libxcb-xkb1 libwayland-cursor0 libwayland-egl1
+            libxcb-xfixes0 libxcb-xkb1 libwayland-cursor0 libwayland-egl1 \
+            nasm autoconf automake libtool libsdl2-dev libx264-dev libopenh264-dev libopus-dev \
+            libfreetype-dev libharfbuzz-dev libfribidi-dev libass-dev libva-dev libvdpau-dev \
+            libasound2-dev libpulse-dev squashfs-tools libxml2-dev libxslt1-dev libgd-dev \
+            liblua5.2-dev python3-jinja2 libx11-dev libxext-dev libxv-dev libxrandr-dev \
+            libxinerama-dev libxss-dev libxpresent-dev libegl-dev libwayland-dev wayland-protocols \
+            libdrm-dev libuchardet-dev
           # homebrew-on-linux for ffmpeg-ma (mediaarea tap) and a VENDORED
           # GUI stack. Two annotations were seen here:
           # 1. 'gtk+ has been deprecated ... disabled 2027-08-28' - FIXED by
@@ -132,21 +138,37 @@ jobs:
           arch: linux_gcc_64
           cache: true
 
+      # the Qt6 packages' runtime tools (ffmpeg-ma, gtkdialog, deckcontrol,
+      # dvrescue, ...) from pinned sources, without Homebrew; cached on the
+      # recipe, so a run only rebuilds them when the script or a patch changes
+      - name: Restore the vendored Linux tools
+        id: depscache
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/vrecord-build/linux-deps
+          key: linux-deps-ubuntu-22.04-${{ hashFiles('Release/build-linux-deps.sh', 'Release/vendor/**') }}
+
+      - name: Build the vendored Linux tools
+        run: bash Release/build-linux-deps.sh "$HOME/vrecord-build/linux-deps"
+
+      - name: Save the vendored Linux tools
+        if: steps.depscache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/vrecord-build/linux-deps
+          key: linux-deps-ubuntu-22.04-${{ hashFiles('Release/build-linux-deps.sh', 'Release/vendor/**') }}
+
       - name: Build and self-test the Qt6 frontend
         run: |
-          # the SDK headers: the decklinksdk formula installed above, else the mirror
-          SDK="$(/home/linuxbrew/.linuxbrew/bin/brew --prefix decklinksdk 2>/dev/null)/include"
+          # the DeckLink headers: the pinned copy build-linux-deps.sh unpacked
+          SDK="$HOME/vrecord-build/linux-deps/include/decklink"
           # build WITHOUT brew: its libraries need brew's glibc 2.39, and CMake
           # searches <PATH entry>/../lib (brew's libEGL / glib got linked)
           PATH="$(echo "$PATH" | tr ':' '\n' | grep -v linuxbrew | paste -sd: -)"
-          if [ ! -f "$SDK/DeckLinkAPI.h" ] ; then
-            git clone --depth 1 https://github.com/MediaArea/decklink-sdk-headers.git Release/decklink-sdk-headers
-            SDK="$PWD/Release/decklink-sdk-headers/DeckLinkSDK/Linux/include"
-          fi
           cmake -S qt6 -B qt6/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DCMAKE_IGNORE_PREFIX_PATH=/home/linuxbrew/.linuxbrew -DDECKLINK_INCLUDE_DIR="$SDK"
           cmake --build qt6/build
-          # the tools for the self-test: brew's bin last, after the system's
-          export PATH="$PATH:/home/linuxbrew/.linuxbrew/bin"
+          # the tools for the self-test: the vendored ones, no brew
+          export PATH="$HOME/vrecord-build/linux-deps/bin:$PATH"
           # the GUI's own checks, offscreen, against this checkout as the package
           # (the card checks SKIP: no DeckLink on a runner)
           export QT_QPA_PLATFORM=offscreen VRECORD_SELFTEST_ALLOW_NO_HARDWARE=1 VRECORD_PACKAGE_ROOT="$PWD"
@@ -177,9 +199,9 @@ jobs:
         id: qt6pkg
         if: always() && steps.deb.outcome == 'success'
         run: |
-          # brew's bin LAST: the tools are found there, but ldd, patchelf and
-          # the compilers stay the system's (brew's glibc brings its own ldd)
-          PATH="$(echo "$PATH" | tr ':' '\n' | grep -v linuxbrew | paste -sd: -):/home/linuxbrew/.linuxbrew/bin"
+          # the vendored tools first and no brew at all: nothing in the
+          # package comes from Homebrew
+          PATH="$HOME/vrecord-build/linux-deps/bin:$(echo "$PATH" | tr ':' '\n' | grep -v linuxbrew | paste -sd: -)"
           QMAKE="$QT_ROOT_DIR/bin/qmake" ./Release/build-qt6-linux.sh
 
       - name: Test the Qt6 packages (no capture hardware)
