@@ -41,7 +41,9 @@
 #
 # Each tool is skipped when OUT_DIR already has it (CI caches OUT_DIR, keyed
 # on this script and Release/vendor/**); every download is pinned by sha256
-# and kept in $VRECORD_BUILD/downloads.
+# and kept in $VRECORD_BUILD/downloads. The build trees in
+# $VRECORD_BUILD/linux-deps-work are removed once everything is checked
+# (KEEP_WORK=1 keeps them).
 #
 # Build packages (Ubuntu / Debian; CI installs them):
 #   build-essential nasm pkg-config autoconf automake libtool bison flex
@@ -77,6 +79,12 @@ fetch() {   # fetch <url> <file> <sha256>
     fi
 }
 step() { echo "=== $* ===" ; }
+# a build step with its output in a log: shown (its end) only when it fails
+# (meson / ninja report compile errors on stdout)
+logged() {   # logged <log name> <command...>
+    local log="$WORK/$1.log" ; shift
+    "$@" > "$log" 2>&1 || { echo "::error::failed: $*" ; tail -60 "$log" ; exit 1 ; }
+}
 unpack() {   # unpack <archive in DL> -> fresh tree under WORK
     tar -xf "$DL/$1" -C "$WORK"
 }
@@ -308,7 +316,19 @@ if [[ ! -x "$OUT/bin/mpv" ]] ; then
           "meson-${MESON_V}.tar.gz" ab0a6ca09f8ef70c564c8241fb5a23957886a0b53fb58412b5e07eaf07dba743
     rm -rf "$WORK/meson-${MESON_V}"
     unpack "meson-${MESON_V}.tar.gz"
-    MESON=(python3 "$WORK/meson-${MESON_V}/meson.py")
+    # the Python that runs Meson also generates libplacebo's GL loader (glad),
+    # which needs Jinja2: the system's Python has it (python3-jinja2). The
+    # first python3 on PATH may be another one without it (CI: the Qt
+    # install action's own Python comes first).
+    PYTHON=""
+    for candidate in /usr/bin/python3 "$(command -v python3 || true)" ; do
+        if [[ -n "$candidate" ]] && "$candidate" -c 'import jinja2' 2> /dev/null ; then
+            PYTHON="$candidate"
+            break
+        fi
+    done
+    [[ -n "$PYTHON" ]] || { echo "::error::no python3 with Jinja2 found (install python3-jinja2)" ; exit 1 ; }
+    MESON=("$PYTHON" "$WORK/meson-${MESON_V}/meson.py")
     # the static libav* / libplacebo need their private libraries too (only
     # those: --static for the system's shared libraries would ask for their
     # private ones, e.g. libarchive's nettle / acl / lz4, which need not exist)
@@ -347,8 +367,8 @@ PKGCONFIG
             -Dglslang=disabled -Dshaderc=disabled -Dlcms=disabled -Dlibdovi=disabled \
             -Ddemos=false -Dtests=false -Dxxhash=disabled -Dunwind=disabled \
             > "$WORK/libplacebo-setup.log" 2>&1 || { tail -40 "$WORK/libplacebo-setup.log" ; exit 1 ; }
-        "${MESON[@]}" compile -C build > /dev/null
-        "${MESON[@]}" install -C build > /dev/null
+        logged libplacebo-compile "${MESON[@]}" compile -C build
+        logged libplacebo-install "${MESON[@]}" install -C build
     )
 
     MPV=0.42.0
@@ -366,7 +386,7 @@ PKGCONFIG
             -Dvulkan=disabled -Dmanpage-build=disabled -Dhtml-build=disabled -Dpdf-build=disabled \
             -Dgl=enabled -Degl=enabled -Dx11=enabled -Dalsa=enabled -Dpulse=enabled \
             > "$WORK/mpv-setup.log" 2>&1 || { tail -40 "$WORK/mpv-setup.log" ; exit 1 ; }
-        "${MESON[@]}" compile -C build > /dev/null
+        logged mpv-compile "${MESON[@]}" compile -C build
     )
     install -m755 "$WORK/mpv-${MPV}/build/mpv" "$OUT/bin/mpv"
 fi
@@ -455,4 +475,12 @@ done
     "$OUT/bin/ffmpeg-ma" -hide_banner -buildconf 2>&1 | grep -- --enable
 } > "$OUT/BUILDINFO"
 du -sh "$OUT"
-exit $(( FAILS > 0 ? 1 : 0 ))
+[[ "$FAILS" -eq 0 ]] || exit 1
+# everything is installed and checked: the source and build trees (about
+# 1.5 GB) are not read again. Kept: ffmpeg-install (the static libav* a later
+# mpv rebuild links) and deps (the headers ffmpeg-ma was configured with).
+# KEEP_WORK=1 keeps them all, to look into a build.
+if [[ -z "${KEEP_WORK:-}" ]] ; then
+    find "$WORK" -mindepth 1 -maxdepth 1 ! -name ffmpeg-install ! -name deps -exec rm -rf {} +
+fi
+exit 0

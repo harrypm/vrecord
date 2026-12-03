@@ -56,7 +56,7 @@ jobs:
           # vrecord's own ffmpeg-ma (Release/build-ffmpeg-macos.sh): its build
           # tools + the libraries it bundles
           if [ "$ARCH" != universal ] ; then
-            brew install pkg-config nasm meson sdl2 freetype fribidi x264 openh264 opus openjpeg dylibbundler
+            brew install pkg-config nasm meson cmake sdl2 freetype fribidi x264 openh264 opus dylibbundler
           fi
 
       # ffmpeg-ma with AVFoundation (UVC devices) + DeckLink, self-contained

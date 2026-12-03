@@ -11,18 +11,18 @@
 # to DeckLink, drawtext (FreeType + HarfBuzz + FriBidi), SDL2 for ffplay,
 # libx264 / libopenh264, libopus and libopenjpeg (JPEG 2000).
 #
-# Self-contained: libav* are static; HarfBuzz is built static (minimal: no
-# GLib / ICU / Cairo); the Homebrew libraries it still links (FreeType, SDL2,
-# x264, openh264, opus, openjpeg, fribidi, libpng, brotli ...) are copied into lib/ and
-# relinked to @loader_path/../lib by dylibbundler, then ad-hoc signed. The
-# result needs no Homebrew at runtime.
+# Self-contained: libav* are static; HarfBuzz (minimal: no GLib / ICU /
+# Cairo) and OpenJPEG are built static; the Homebrew libraries it still links
+# (FreeType, SDL2, x264, openh264, opus, fribidi, libpng, brotli ...) are
+# copied into lib/ and relinked to @loader_path/../lib by dylibbundler, then
+# ad-hoc signed. The result needs no Homebrew at runtime.
 #
 #   bash Release/build-ffmpeg-macos.sh [OUT_DIR]
 #     OUT_DIR (default $HOME/vrecord-build/ffmpeg-ma-macos):
 #       bin/ffmpeg-ma bin/ffplay-ma bin/ffprobe-ma  lib/*.dylib  BUILDINFO
 #
 # Build tools / libraries (CI installs them):
-#   brew install pkg-config nasm meson ninja sdl2 freetype fribidi x264 openh264 opus openjpeg dylibbundler
+#   brew install pkg-config nasm meson ninja cmake sdl2 freetype fribidi x264 openh264 opus dylibbundler
 #
 # Every download is pinned by sha256; VRECORD_BUILD/downloads keeps them.
 set -euo pipefail
@@ -75,6 +75,26 @@ tar -xJf "$DL/harfbuzz-${HB}.tar.xz" -C "$WORK"
     meson compile -C build
     meson install -C build
 )
+
+# ---------------------------------------------------------------- OpenJPEG (static)
+# FFmpeg is configured with pkg-config --static, which defines OPJ_STATIC:
+# that cannot link Homebrew's shared libopenjp2 ("target _opj_version does
+# not have address"), so the library is built static here (library only: no
+# codec programs, so no libpng / libtiff)
+OPJ=2.5.4
+step "OpenJPEG $OPJ (static)"
+fetch "https://github.com/uclouvain/openjpeg/archive/refs/tags/v${OPJ}.tar.gz" \
+      "openjpeg-${OPJ}.tar.gz" a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a
+rm -rf "$WORK/openjpeg-${OPJ}"
+tar -xzf "$DL/openjpeg-${OPJ}.tar.gz" -C "$WORK"
+(
+    cd "$WORK/openjpeg-${OPJ}"
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$WORK/deps" -DCMAKE_INSTALL_LIBDIR=lib \
+        -DBUILD_SHARED_LIBS=OFF -DBUILD_CODEC=OFF -DBUILD_TESTING=OFF
+    cmake --build build -j"$JOBS"
+    cmake --install build
+)
+[[ -f "$WORK/deps/lib/pkgconfig/libopenjp2.pc" ]] || { echo "::error::OpenJPEG did not install its pkg-config file" ; exit 1 ; }
 
 # ---------------------------------------------------------------- FFmpeg 9.0.1 + ffmpeg-ma patches
 step "FFmpeg 9.0.1 + ffmpeg-ma patches"
