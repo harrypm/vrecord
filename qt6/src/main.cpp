@@ -14,6 +14,22 @@
 #include <QTimer>
 
 int main(int argc, char* argv[]) {
+#ifdef Q_OS_LINUX
+    // ffmpeg-ma's own alsa-lib reads the system's /etc/alsa/conf.d, whose
+    // pulse/pipewire hooks load plugins from the system plugin folder; with
+    // its built-in plugin path the hook fails, the config is dropped and NO
+    // ALSA device opens ("Unknown PCM hw:CARD=..."). Point it (and every
+    // tool started from here) at the system's plugins unless already set.
+    if (qEnvironmentVariableIsEmpty("ALSA_PLUGIN_DIR")) {
+        for (const char* dir : {"/usr/lib/x86_64-linux-gnu/alsa-lib", "/usr/lib/aarch64-linux-gnu/alsa-lib",
+                                "/usr/lib64/alsa-lib", "/usr/lib/alsa-lib"}) {
+            if (QFileInfo(QString::fromLatin1(dir)).isDir()) {
+                qputenv("ALSA_PLUGIN_DIR", dir);
+                break;
+            }
+        }
+    }
+#endif
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("vrecord-qt6"));
     QApplication::setOrganizationName(QStringLiteral("vrecord"));

@@ -127,8 +127,9 @@ inline void parseDshowDevices(const QString& text, QList<Device>* video, QList<D
 //   Auto-detected sources for v4l2:
 //     /dev/video0 [USB Video: USB Video]
 //   * hw:CARD=MS2109,DEV=0 [MS2109, USB Audio]
+// newer ffmpeg adds the media types after the name: "/dev/video2 [GV-USB2] (none)"
 inline QList<Device> parseSources(const QString& text) {
-    static const QRegularExpression line(QStringLiteral("^\\s*\\*?\\s*(\\S+)\\s+\\[(.*)\\]\\s*$"));
+    static const QRegularExpression line(QStringLiteral("^\\s*\\*?\\s*(\\S+)\\s+\\[(.*)\\](?:\\s+\\([^()]*\\))?\\s*$"));
     QList<Device> devices;
     for (const QString& raw : text.split(QLatin1Char('\n'))) {
         const auto match = line.match(raw.trimmed().isEmpty() ? QString() : raw);

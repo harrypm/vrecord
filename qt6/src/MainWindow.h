@@ -168,6 +168,7 @@ private:
     QComboBox* m_uvcRateCombo = nullptr;
     QComboBox* m_uvcScanCombo = nullptr;
     QComboBox* m_uvcRecordCombo = nullptr;
+    class UvcControls* m_uvcControls = nullptr;   // OBS-style device controls
     QList<Uvc::Mode> m_uvcModes;
     QString m_uvcModesDevice;                 // the device m_uvcModes belong to
     bool m_uvcListed = false;                 // devices enumerated once

@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "UvcCapture.h"
+#include "UvcControls.h"
 
 #include <QSysInfo>
 
@@ -1269,6 +1270,9 @@ void MainWindow::buildUi() {
     uvcRoot->addWidget(uvcIntro);
     uvcRoot->addWidget(uvcDeviceBox);
     uvcRoot->addWidget(uvcModeBox);
+    m_uvcControls = new UvcControls(uvcTab);
+    connect(m_uvcControls, &UvcControls::message, this, [this](const QString& text) { appendActivity(text); });
+    uvcRoot->addWidget(m_uvcControls);
     uvcRoot->addWidget(uvcRecordBox);
     uvcRoot->addStretch();
     m_tabs->addTab(uvcTab, QStringLiteral("UVC"));
@@ -2699,6 +2703,9 @@ void MainWindow::refreshUvcModes() {
     if (device != m_uvcModesDevice) {
         m_uvcModes = (device.isEmpty() || BackendController::testMode()) ? QList<Uvc::Mode>() : m_backend.listUvcModes(device);
         m_uvcModesDevice = device;
+        if (m_uvcControls && !BackendController::testMode()) {
+            m_uvcControls->setDevice(device);
+        }
         if (!device.isEmpty()) {
             appendActivity(QStringLiteral("UVC %1: %2 modes listed").arg(m_uvcVideoCombo->currentText()).arg(m_uvcModes.size()));
         }
@@ -3387,6 +3394,9 @@ QStringList MainWindow::runSelfTest() {
             "[in#0 @ 0x1]   pixel_format=yuyv422  min s=720x576 fps=25 max s=720x576 fps=25\n"
             "[in#0 @ 0x1]   pixel_format=yuyv422  min s=1920x1080 fps=5 max s=1920x1080 fps=5\n"));
         const QList<Uvc::Device> v4l2 = Uvc::parseSources(QStringLiteral("Auto-detected sources for v4l2:\n  /dev/video0 [USB Video: USB Video]\n"));
+        // ffmpeg 7+: header names the aliases, entries end in the media types
+        const QList<Uvc::Device> v4l2New = Uvc::parseSources(QStringLiteral(
+            "Auto-detected sources for video4linux2,v4l2:\n  /dev/video2 [GV-USB2] (none)\n  /dev/video0 [Hagibis: Hagibis] (none)\n"));
         const QList<Uvc::Device> alsa = Uvc::parseSources(QStringLiteral("Auto-detected sources for alsa:\n* hw:CARD=MS2109,DEV=0 [MS2109, USB Audio]\n"));
         const QList<Uvc::Mode> v4l2Modes = Uvc::parseV4l2Modes(QStringLiteral(
             "[video4linux2,v4l2 @ 0x1] Raw       :     yuyv422 :           YUYV 4:2:2 : 720x576 1280x720\n"
@@ -3436,6 +3446,8 @@ QStringList MainWindow::runSelfTest() {
         const QString macArgs = Uvc::inputArguments(Uvc::Api::AvFoundation, mac, &macAudioInput).join(QLatin1Char(' '));
         const bool listsOk = dsVideo.size() == 2 && dsAudio.size() == 2 && dsVideo.at(1).id == QStringLiteral("Blackmagic WDM Capture")
                              && dsModes.size() == 3 && v4l2.size() == 1 && v4l2.first().id == QStringLiteral("/dev/video0")
+                             && v4l2New.size() == 2 && v4l2New.first().id == QStringLiteral("/dev/video2")
+                             && v4l2New.first().name == QStringLiteral("GV-USB2 (/dev/video2)")
                              && alsa.size() == 1 && alsa.first().id == QStringLiteral("hw:CARD=MS2109,DEV=0")
                              && v4l2Modes.size() == 4 && avVideo.size() == 1 && avAudio.size() == 1 && avModes.size() == 2;
         const bool choicesOk = Uvc::formatChoices(dsModes) == QStringList{Uvc::kAuto, QStringLiteral("mjpeg"), QStringLiteral("yuyv422")}

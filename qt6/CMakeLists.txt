@@ -98,6 +98,7 @@ add_executable(VrecordQt6 WIN32 MACOSX_BUNDLE
   src/MainWindow.cpp
   src/VideoView.cpp
   src/LevelMeter.cpp
+  src/UvcControls.cpp
   src/ComponentStatus.cpp
   src/DeckControl.cpp
   src/UpdateManager.cpp
