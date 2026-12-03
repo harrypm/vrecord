@@ -86,10 +86,25 @@ bash Release/ci/windows-update-tests.sh  Release/artifacts/vrecord-qt6_windows_<
 
 ## Linux
 
-The `.deb` and the AppImage bundle the GTK interface with Homebrew-built tools (Ubuntu 24.04 glibc). See `.github/workflows/build-linux.yml` for the full dependency steps:
-- **apt**: GTK, DV and video tool packages.
+Linux is built on Ubuntu 22.04 (glibc 2.35), so the packages run on Ubuntu 22.04+, Mint 21+ and Debian 12+. See `.github/workflows/build-linux.yml` for the full dependency steps:
+- **apt**: GTK, DV and video tool packages, `cmake`, `ninja-build`, `patchelf`.
 - **Homebrew**: `ffmpeg-ma`, `cowsay`, `timecodexml`, `decklinksdk`, `gtkdialog`.
 - **Built from source**: deckcontrol and dvrescue, outside Homebrew.
+
+### Qt6 (local build)
+
+One script builds, self-tests and packages the Qt6 frontend on a Linux machine:
+
+```
+./Release/build-linux-local.sh
+#   qt6/build/VrecordQt6, qt6/build/vsignal
+#   Release/artifacts/vrecord-qt6_<x.y.z>_linux_x86_64.AppImage   portable
+#   Release/artifacts/vrecord-qt6_<x.y.z>_linux_amd64.deb         installs to /opt/vrecord-qt6
+```
+
+It runs the same steps as CI. It builds against the system Qt 6 (`qt6-base-dev`), or against `QT_ROOT_DIR=<prefix>` (CI uses Qt 6.8.3 from aqt), keeping Homebrew off the build PATH. It runs the GUI self-test, packages the self-contained AppImage and `.deb` (`Release/build-qt6-linux.sh`: backend, tools and Qt bundled), and self-tests both packages from a clean environment. `NO_PACKAGE=1` stops after the build; `NO_APPIMAGE=1` / `NO_DEB=1` skip one package. The packages require this machine's glibc, so build on the oldest distribution you support. Run the build from the checkout with `VRECORD_PACKAGE_ROOT=$PWD qt6/build/VrecordQt6`.
+
+### GTK
 
 ```
 ./Release/build-deb.sh         # Release/artifacts/vrecord-gtk_<version>_linux_<arch>.deb

@@ -19,8 +19,6 @@ Status (2026-11-08): **GUI verified working in autotest** (no freezes across idl
 
 ## Build trees / new files
 - Release/vrecord-launcher.c - native launcher
-- Release/autotest-gui.ps1 - click autotest with Responding sampling
-- Release/autotest-visual.ps1 - navigates tabs + screenshots + freeze diagnostics
 - gtkdialog patches in record-build/patch_gtkdialog_*.py (bash spawn, popen, instrument, window size)
 - Package: Release/artifacts/vrecord_windows_2026-11-05/ + record_2026-11-08_windows_portable.zip (132.6 MB)
 

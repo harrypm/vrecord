@@ -1,0 +1,89 @@
+#!/bin/bash
+# Local Linux build of the Qt6 frontend, the same steps as CI's Linux job
+# (.github/workflows/build-linux.yml), on this machine only:
+#   1. configure + build qt6/ (VrecordQt6, vsignal) into qt6/build
+#   2. run the GUI self-test (offscreen, no capture hardware needed)
+#   3. package the self-contained AppImage and .deb (Release/build-qt6-linux.sh)
+#   4. self-test both packages from a clean environment
+#
+# Usage: Release/build-linux-local.sh
+# Options (environment):
+#   QT_ROOT_DIR=<prefix>  a Qt install to build against and bundle (e.g.
+#                         ~/Qt/6.8.3/gcc_64 from aqt, as CI uses); default:
+#                         the system Qt 6 (qmake6 on PATH)
+#   NO_PACKAGE=1          stop after the build and self-test
+#   NO_APPIMAGE=1 / NO_DEB=1  skip one of the packages
+#
+# Needs: cmake, ninja, a C++ compiler, Qt 6 (>= 6.2) development files,
+# patchelf, curl, and the runtime tools (ffmpeg-ma, gtkdialog, ... - Homebrew
+# or the system; see Release/linux-bundle-tools.sh). The packages' glibc
+# floor is this machine's: build on the oldest distribution you support.
+set -euo pipefail
+[ "$(uname -s)" = "Linux" ] || { echo "ERROR: this script builds the Linux packages and runs on Linux only" >&2; exit 1; }
+cd "$(dirname "$0")/.."
+REPO="$(pwd)"
+BREW=/home/linuxbrew/.linuxbrew
+
+# build WITHOUT Homebrew on PATH: its libraries need brew's glibc, and CMake
+# searches <PATH entry>/../lib (brew's libEGL / glib would get linked)
+CLEAN_PATH="$(echo "$PATH" | tr ':' '\n' | grep -v linuxbrew | paste -sd: -)"
+# the tools for the self-test and the bundle: brew's bin LAST, so ldd,
+# patchelf and the compilers stay the system's
+TOOLS_PATH="$CLEAN_PATH:$BREW/bin"
+
+# --- Qt ---
+if [ -n "${QT_ROOT_DIR:-}" ]; then
+    QMAKE="$QT_ROOT_DIR/bin/qmake"
+    PREFIX_ARGS=(-DCMAKE_PREFIX_PATH="$QT_ROOT_DIR")
+else
+    QMAKE="$(PATH="$CLEAN_PATH" command -v qmake6 || PATH="$CLEAN_PATH" command -v qmake || true)"
+    PREFIX_ARGS=()
+fi
+[ -x "$QMAKE" ] || { echo "ERROR: no Qt 6 qmake found (install qt6-base-dev, or set QT_ROOT_DIR)" >&2; exit 1; }
+echo "Qt: $("$QMAKE" -query QT_VERSION) ($QMAKE)"
+
+# --- DeckLink SDK headers: the mirror checkout, never Homebrew's formula
+# (an old decklinksdk lacks IDeckLinkProfileAttributes) ---
+SDK="$REPO/Release/decklink-sdk-headers/DeckLinkSDK/Linux/include"
+[ -f "$SDK/DeckLinkAPI.h" ] \
+    || git clone --depth 1 https://github.com/MediaArea/decklink-sdk-headers.git "$REPO/Release/decklink-sdk-headers"
+
+# --- 1. build ---
+PATH="$CLEAN_PATH" cmake -S qt6 -B qt6/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    "${PREFIX_ARGS[@]}" -DCMAKE_IGNORE_PREFIX_PATH="$BREW" -DDECKLINK_INCLUDE_DIR="$SDK"
+PATH="$CLEAN_PATH" cmake --build qt6/build
+
+# --- 2. self-test against this checkout ---
+LOG="$HOME/.local/share/vrecord/vrecord-qt6/VrecordQt6-selftest.log"
+selftest() {   # selftest <label> <command...>
+    local label="$1"; shift
+    if "$@" > /dev/null 2>&1; then
+        echo "$label self-test: $(grep -c '^PASS' "$LOG") passed, $(grep -c '^SKIP' "$LOG") skipped"
+    else
+        echo "ERROR: $label self-test failed:" >&2; grep -E '^(SELF|FAIL)' "$LOG" >&2 || true; exit 1
+    fi
+}
+selftest "build" env PATH="$TOOLS_PATH" QT_QPA_PLATFORM=offscreen VRECORD_SELFTEST_ALLOW_NO_HARDWARE=1 \
+    VRECORD_PACKAGE_ROOT="$REPO" qt6/build/VrecordQt6 --self-test
+[ -n "${NO_PACKAGE:-}" ] && { echo "Built: qt6/build (run: VRECORD_PACKAGE_ROOT=$REPO qt6/build/VrecordQt6)"; exit 0; }
+
+# --- 3. package ---
+PATH="$TOOLS_PATH" QT6_BUILD="$REPO/qt6/build" QMAKE="$QMAKE" Release/build-qt6-linux.sh
+
+# --- 4. the packages, from a clean environment (nothing of brew or the build) ---
+VERSION="$(head -n 1 qt6/VERSION | tr -d '[:space:]')"
+CLEAN_ENV=(env -i HOME="$HOME" PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen VRECORD_SELFTEST_ALLOW_NO_HARDWARE=1)
+APPIMAGE="Release/artifacts/vrecord-qt6_${VERSION}_linux_x86_64.AppImage"
+DEB="Release/artifacts/vrecord-qt6_${VERSION}_linux_$(dpkg --print-architecture).deb"
+if [ -z "${NO_APPIMAGE:-}" ]; then
+    selftest "AppImage" "${CLEAN_ENV[@]}" APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" --self-test
+fi
+if [ -z "${NO_DEB:-}" ]; then
+    # unpacked, not installed (no root needed): the same tree /opt/vrecord-qt6 gets
+    UNPACK="$(mktemp -d)"
+    trap 'rm -rf "$UNPACK"' EXIT
+    dpkg-deb -x "$DEB" "$UNPACK"
+    selftest ".deb" "${CLEAN_ENV[@]}" "$UNPACK/opt/vrecord-qt6/AppRun" VrecordQt6 --self-test
+fi
+echo
+ls -la Release/artifacts/
