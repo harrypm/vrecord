@@ -660,6 +660,8 @@ int main(int argc, char** argv) {
                 config.setValue(QStringLiteral("VIDEO_OUTPUT_DEVICE_CHOICE"), value);
             } else if (key == QStringLiteral("--standard")) {
                 config.setValue(QStringLiteral("STANDARD_CHOICE"), value);
+                // the output has its own standard: this is the one the card gets
+                config.setValue(QStringLiteral("OUTPUT_STANDARD_CHOICE"), value);
             } else if (key == QStringLiteral("--pattern")) {
                 config.setValue(QStringLiteral("TEST_SIGNAL_PATTERN_CHOICE"), value);
             } else if (key == QStringLiteral("--audio")) {

@@ -77,6 +77,106 @@ QString smpteSdBarsFilter(const QString& pattern) {
     return boxes.join(QLatin1Char(','));
 }
 
+// ITU-R BT.2111 HDR bars (HLG / PQ narrow range over BT.2020), as the shell
+// backend's _bt_build draws them: the 100% bars (b/12), the 75% (HLG) or 58%
+// (PQ) bars (b/2), the 13-step grey staircase (b/12), the ramp row (b/12, the
+// pre-rendered band PNG overlaid) and the bottom b/4 with the BT.709-equivalent
+// bars, the BT.814 PLUGE and the white chip. Table 1 pixel geometry at 1080 or
+// 2160 lines; sub-black / super-white levels render clipped to the RGB range.
+bool isBt2111Pattern(const QString& pattern) {
+    return pattern.contains(QStringLiteral("BT.2111"), Qt::CaseInsensitive);
+}
+
+QString bt2111BarsFilter(const QString& pattern, const VideoMode& mode, const QString& resources) {
+    const bool pq = pattern.contains(QStringLiteral("PQ"));
+    const bool uhd = mode.height >= 2160;
+    const int k = uhd ? 2 : 1;
+    const int C = 240 * k, D = 206 * k, E = 204 * k, F = 136 * k, G = 70 * k, H = 68 * k, I = 238 * k, J = 438 * k, K = 282 * k;
+    const int R1 = 90 * k, R2 = 540 * k, R3 = 90 * k, R4 = 90 * k, R5 = 270 * k;
+    const QString clW = pq ? QStringLiteral("0x949494") : QStringLiteral("0xBFBFBF");
+    const QStringList primaries = pq
+        ? QStringList{QStringLiteral("0x949494"), QStringLiteral("0x949400"), QStringLiteral("0x009494"), QStringLiteral("0x009400"),
+                      QStringLiteral("0x940094"), QStringLiteral("0x940000"), QStringLiteral("0x000094")}
+        : QStringList{QStringLiteral("0xBFBFBF"), QStringLiteral("0xBFBF00"), QStringLiteral("0x00BFBF"), QStringLiteral("0x00BF00"),
+                      QStringLiteral("0xBF00BF"), QStringLiteral("0xBF0000"), QStringLiteral("0x0000BF")};
+    const QStringList bt709 = pq   // Y C G | M R B
+        ? QStringList{QStringLiteral("0x93945C"), QStringLiteral("0x7A9294"), QStringLiteral("0x779259"),
+                      QStringLiteral("0x8A5791"), QStringLiteral("0x885438"), QStringLiteral("0x4A3291")}
+        : QStringList{QStringLiteral("0xBDBF49"), QStringLiteral("0x8ABCBE"), QStringLiteral("0x82BB44"),
+                      QStringLiteral("0xAB41BB"), QStringLiteral("0xA73C1D"), QStringLiteral("0x2F18BA")};
+    const QStringList full{QStringLiteral("0xFFFFFF"), QStringLiteral("0xFFFF00"), QStringLiteral("0x00FFFF"), QStringLiteral("0x00FF00"),
+                           QStringLiteral("0xFF00FF"), QStringLiteral("0xFF0000"), QStringLiteral("0x0000FF")};
+    // bar x positions and widths (the green bar is E wide, the others D)
+    const QList<int> barX{C, C + D, C + 2 * D, C + 3 * D, C + 3 * D + E, C + 4 * D + E, C + 5 * D + E};
+    const QList<int> barW{D, D, D, E, D, D, D};
+    const int xr = C + 6 * D + E;
+    const int y2 = R1, y3 = R1 + R2, y4 = y3 + R3, y5 = y4 + R4;
+
+    QStringList boxes;
+    const auto box = [&boxes](int x, int y, int w, int h, const QString& color) {
+        boxes << QStringLiteral("drawbox=x=%1:y=%2:w=%3:h=%4:color=%5:thickness=fill").arg(x).arg(y).arg(w).arg(h).arg(color);
+    };
+    // rows 1 and 2: the 100% bars, then the 75% / 58% bars, on grey pads
+    for (int row = 0; row < 2; ++row) {
+        const int y = row == 0 ? 0 : y2;
+        const int h = row == 0 ? R1 : R2;
+        box(0, y, C, h, QStringLiteral("0x666666"));
+        for (int i = 0; i < 7; ++i) {
+            box(barX.at(i), y, barW.at(i), h, row == 0 ? full.at(i) : primaries.at(i));
+        }
+        box(xr, y, C, h, QStringLiteral("0x666666"));
+    }
+    // row 3: the grey staircase (-7% over the white bar, then 0..109% in
+    // half-bar steps) between primary-white pads
+    box(0, y3, C, R3, clW);
+    box(barX.at(0), y3, D, R3, QStringLiteral("0x000000"));
+    const QStringList steps{QStringLiteral("0x000000"), QStringLiteral("0x1A1A1A"), QStringLiteral("0x333333"), QStringLiteral("0x4D4D4D"),
+                            QStringLiteral("0x666666"), QStringLiteral("0x808080"), QStringLiteral("0x999999"), QStringLiteral("0xB2B2B2"),
+                            QStringLiteral("0xCCCCCC"), QStringLiteral("0xE5E5E5"), QStringLiteral("0xFFFFFF"), QStringLiteral("0xFFFFFF")};
+    for (int i = 1; i < 7; ++i) {
+        const int half = barW.at(i) / 2;
+        box(barX.at(i), y3, half, R3, steps.at(2 * (i - 1)));
+        box(barX.at(i) + half, y3, half, R3, steps.at(2 * (i - 1) + 1));
+    }
+    box(xr, y3, C, R3, clW);
+    // row 4: black underlay for the ramp band
+    boxes << QStringLiteral("drawbox=x=0:y=%1:w=iw:h=%2:color=0x000000:thickness=fill").arg(y4).arg(R4);
+    // row 5: BT.709-equivalent bars, PLUGE (-2% clips to black, 0, +2%, 0,
+    // +4%), the white chip between black guards, then M R B
+    const int w709 = C / 3;
+    const int p0 = 3 * w709, p1 = p0 + F, p2 = p1 + G, p3 = p2 + H, p4 = p3 + G, p5 = p4 + H, p6 = p5 + G;
+    const int j0 = p6 + I, k0 = j0 + J, xm = k0 + K;
+    box(0, y5, w709, R5, bt709.at(0));
+    box(w709, y5, w709, R5, bt709.at(1));
+    box(2 * w709, y5, w709, R5, bt709.at(2));
+    box(p0, y5, F, R5, QStringLiteral("0x000000"));
+    box(p1, y5, G, R5, QStringLiteral("0x000000"));
+    box(p2, y5, H, R5, QStringLiteral("0x000000"));
+    box(p3, y5, G, R5, QStringLiteral("0x050505"));
+    box(p4, y5, H, R5, QStringLiteral("0x000000"));
+    box(p5, y5, G, R5, QStringLiteral("0x0A0A0A"));
+    box(p6, y5, I, R5, QStringLiteral("0x000000"));
+    box(j0, y5, J, R5, clW);
+    box(k0, y5, K, R5, QStringLiteral("0x000000"));
+    box(xm, y5, w709, R5, bt709.at(3));
+    box(xm + w709, y5, w709, R5, bt709.at(4));
+    box(xm + 2 * w709, y5, w709, R5, bt709.at(5));
+
+    QString chain = boxes.join(QLatin1Char(','));
+    // the ramp band: loaded inside the graph (movie source) so the same chain
+    // works as -vf (vsignal) and inside -filter_complex (GUI); overlay holds
+    // its single frame for the whole stream
+    const QString ramp = QDir(resources).filePath(uhd ? QStringLiteral("bt2111-ramp-2160.png") : QStringLiteral("bt2111-ramp-1080.png"));
+    if (QFile::exists(ramp)) {
+        QString escaped = QDir::fromNativeSeparators(ramp);
+        escaped.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+        escaped.replace(QLatin1Char(':'), QStringLiteral("\\:"));
+        chain += QStringLiteral("[bt2111base];movie='%1'[bt2111ramp];[bt2111base][bt2111ramp]overlay=x=%2:y=%3")
+                     .arg(escaped).arg(C).arg(y4);
+    }
+    return chain;
+}
+
 // EBU Tech 3243 full-field bars (as the shell backend draws them): seven
 // equal stripes, white yellow cyan green magenta red blue, at 75% or 100%
 // amplitude, drawn on black at the target raster
@@ -101,16 +201,19 @@ QString testVideoSourceForPattern(const QString& pattern, const VideoMode& mode)
     // pattern's locked raster when the card can play it)
     const QString size = mode.size();
     const QString rate = mode.rate();
-    if (isEbuPattern(pattern) || isSmpteSdPattern(pattern) || pattern.contains(QStringLiteral("black"), Qt::CaseInsensitive)) {
+    if (isEbuPattern(pattern) || isSmpteSdPattern(pattern) || isBt2111Pattern(pattern) || pattern.contains(QStringLiteral("black"), Qt::CaseInsensitive)) {
         return QStringLiteral("color=c=black:size=%1:rate=%2").arg(size, rate);
     }
     if (pattern.contains(QStringLiteral("white"), Qt::CaseInsensitive)) {
         return QStringLiteral("color=c=white:size=%1:rate=%2").arg(size, rate);
     }
-    if (pattern.contains(QStringLiteral("grid"), Qt::CaseInsensitive) || pattern.contains(QStringLiteral("test pattern"), Qt::CaseInsensitive)) {
+    if (pattern.contains(QStringLiteral("grid"), Qt::CaseInsensitive) || pattern.contains(QStringLiteral("pluge"), Qt::CaseInsensitive)) {
+        return QStringLiteral("color=c=black:size=%1:rate=%2").arg(size, rate);
+    }
+    if (pattern.contains(QStringLiteral("test pattern"), Qt::CaseInsensitive)) {
         return QStringLiteral("testsrc2=size=%1:rate=%2").arg(size, rate);
     }
-    if (pattern.contains(QStringLiteral("pluge"), Qt::CaseInsensitive) || pattern.contains(QStringLiteral("ffmpeg"), Qt::CaseInsensitive)) {
+    if (pattern.contains(QStringLiteral("ffmpeg"), Qt::CaseInsensitive)) {
         return QStringLiteral("testsrc=size=%1:rate=%2").arg(size, rate);
     }
     if (pattern.contains(QStringLiteral("rgb"), Qt::CaseInsensitive)) {
@@ -125,7 +228,7 @@ QString testVideoSourceForPattern(const QString& pattern, const VideoMode& mode)
     return QStringLiteral("smptebars=size=%1:rate=%2").arg(size, rate);
 }
 
-QStringList videoFilterChainForPattern(const QString& pattern, const VideoMode& mode) {
+QStringList videoFilterChainForPattern(const QString& pattern, const VideoMode& mode, const QString& resources) {
     QStringList filters;
     // locked HD/UHD patterns output progressive at their specified raster:
     // the shell backend forces TS_FIELD empty for them, so must we
@@ -134,6 +237,21 @@ QStringList videoFilterChainForPattern(const QString& pattern, const VideoMode& 
         filters << ebuBarsFilter(pattern);
     } else if (isSmpteSdPattern(pattern)) {
         filters << smpteSdBarsFilter(pattern);
+    } else if (isBt2111Pattern(pattern)) {
+        filters << bt2111BarsFilter(pattern, mode, resources);
+    } else if (pattern.contains(QStringLiteral("grid"), Qt::CaseInsensitive)) {
+        // crosshatch: 16 x 12 cells of white lines on black
+        filters << QStringLiteral("drawgrid=w=iw/16:h=ih/12:t=2:c=white");
+    } else if (pattern.contains(QStringLiteral("pluge"), Qt::CaseInsensitive)) {
+        // BT.814-style PLUGE, built in 10-bit Y'CbCr so the sub-black stripe
+        // is real (an RGB pipeline clips it): -2% / +2% / +4% stripes around
+        // black (code 64) and a peak-white patch for the contrast setting
+        filters << QStringLiteral("format=yuv422p10le")
+                << QStringLiteral("geq=lum='if(between(Y,H*0.25,H*0.75),"
+                                  "if(between(X,W*0.28,W*0.34),46,"
+                                  "if(between(X,W*0.40,W*0.46),82,"
+                                  "if(between(X,W*0.52,W*0.58),99,"
+                                  "if(between(X,W*0.66,W*0.80),940,64)))),64)':cb=512:cr=512");
     }
     if (!patternLocked && !mode.fieldOrder.isEmpty()) {
         filters << QStringLiteral("setfield=%1").arg(mode.fieldOrder);
@@ -2034,7 +2152,7 @@ bool BackendController::setTestSignalOutput(const VrecordConfig& config, bool en
     const VideoMode signalMode = cardModeForTestSignal(config, pattern, outputDevice, &modeNote);
     const QString audioSource = testAudioSource(audio);
     const QString videoSource = testVideoSourceForPattern(pattern, signalMode);
-    const QStringList videoFilters = videoFilterChainForPattern(pattern, signalMode);
+    const QStringList videoFilters = videoFilterChainForPattern(pattern, signalMode, Platform::resourcesDir(m_packageRoot));
     const QString requestedSize = signalMode.size();
 
     // the test signal owns the card output exclusively - tear the other
