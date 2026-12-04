@@ -5185,6 +5185,17 @@ fi
 
 _mv_tmp_file "${VRECORD_INPUT_TMP}" "${FULL_CAPTURE_LOG}"
 _writeingestlog "datetime_end" "$(_get_iso8601)"
+# a DeckLink card flags the frames that carry no source; ffmpeg says so once
+# when the signal goes and once when it returns. A recording without a signal
+# is a file of black frames: say so instead of leaving it to be found later.
+if [[ -f "${FULL_CAPTURE_LOG}" ]] && grep -q "No input signal detected" "${FULL_CAPTURE_LOG}" ; then
+    if grep -q -- "- Input returned" "${FULL_CAPTURE_LOG}" ; then
+        _report -w "The capture card lost its input signal during this recording - check the file (details in ${FULL_CAPTURE_LOG})."
+    else
+        _report -w "The capture card reported no input signal for this recording - the file holds no picture from the source. Check the source and its cable."
+    fi
+    _writeingestlog "input signal" "missing for part or all of the recording"
+fi
 # ffmpeg failing to write the recording (a header it could not write, an
 # output it could not open) leaves a file that is no recording: say so and
 # exit non-zero. (A non-zero record exit alone is no failure: closing the

@@ -315,7 +315,27 @@ MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
         }
     });
     connect(&m_backend, &BackendController::outputFrame, m_outputView, &VideoView::setFrame);
+    connect(&m_backend, &BackendController::inputSignalPresent, this, [this](bool present) {
+        // what the card says about its input, not a guess from the picture
+        const QString where = QStringLiteral("%1, %2 input").arg(m_deckLinkCombo->currentText(), m_videoInputCombo->currentText());
+        m_inputSignalMissing = !present;
+        if (present) {
+            m_inputView->setNotice(QString());
+            appendActivity(QStringLiteral("input: signal present on %1").arg(where));
+            statusBar()->showMessage(QStringLiteral("Input signal present"), 5000);
+        } else {
+            m_inputView->setNotice(QStringLiteral("NO INPUT SIGNAL\n%1\nThe card reports nothing on this input - check the source and the cable").arg(where));
+            appendActivity(QStringLiteral("input: the card reports NO SIGNAL on %1").arg(where));
+            statusBar()->showMessage(QStringLiteral("No input signal on %1").arg(where), 8000);
+        }
+    });
     connect(&m_backend, &BackendController::inputStatus, this, [this](const QString& message) {
+        if (!message.startsWith(QStringLiteral("streaming"))) {
+            m_inputView->setNotice(QString());   // a feed starting or stopping: its own message shows
+        }
+        if (message.startsWith(QStringLiteral("starting"))) {
+            m_inputSignalMissing = false;
+        }
         m_inputView->setCaption(message.startsWith(QStringLiteral("streaming")) ? message.mid(11).chopped(1) : QString());
         if (!message.startsWith(QStringLiteral("streaming"))) {
             if (!message.startsWith(QStringLiteral("starting")) && !message.contains(QStringLiteral("failed"))) {
@@ -394,6 +414,9 @@ MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
         if (exitCode != 0) {
             showError(QStringLiteral("The %1 session ended with exit code %2.\n\n%3\n\nFull log: %4")
                           .arg(mode).arg(exitCode).arg(message, QDir::toNativeSeparators(m_backend.shellLogPath())));
+        } else if (const QString warning = BackendController::sessionSignalWarning(m_backend.shellLogPath()); !warning.isEmpty()) {
+            // it ran, but the card had nothing on its input
+            showError(QStringLiteral("The %1 session finished, but:\n\n%2").arg(mode, warning));
         } else {
             statusBar()->showMessage(QStringLiteral("%1 finished").arg(mode), 5000);
         }
@@ -1131,7 +1154,7 @@ void MainWindow::buildUi() {
     {
         auto* panelLayout = new QHBoxLayout(deckTimecodePanel);
         panelLayout->setContentsMargins(3, 0, 3, 0);
-        panelLayout->addWidget(m_deckTimecodeLabel, 0, Qt::AlignVCenter);
+        panelLayout->addWidget(m_deckTimecodeLabel);
     }
     auto* deckTimecodeRow = new QHBoxLayout();
     deckTimecodeRow->addWidget(deckTimecodePanel);
@@ -1512,46 +1535,47 @@ void MainWindow::buildUi() {
     m_counterPanel->setFrameShadow(QFrame::Sunken);
     m_counterPanel->setBackgroundRole(QPalette::Base);
     m_counterPanel->setAutoFillBackground(true);
-    // the counter box keeps the size it had with a 1.2x font (width) and the
-    // transport button height; the digits get the largest font that still
-    // fits in it, with only a thin edit outline around them
+    // One face at one pixel size on every platform: the bundled DejaVu Sans
+    // Mono (the system fixed font is DejaVu, Menlo or Courier New depending
+    // on where this runs, each with its own widths). The box is measured
+    // from the digits: the same space left and right of them, and one
+    // character cell between the position, the slash and the duration.
     const QString positionText = QStringLiteral("00:00:00:00");
     const QString durationText = QStringLiteral("/ 00:00:00:00");
     const int counterMargin = 3;    // panel layout: left / right
-    const int counterSpacing = 2;
-    const int editChrome = 6;       // edit border + padding + style frame
-    // (the box width is the one the 1.2x monospace counter had)
-    QFont counterFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    const qreal basePoints = counterFont.pointSizeF() > 0 ? counterFont.pointSizeF() : 9.0;
-    counterFont.setPointSizeF(basePoints * 1.2);
-    const int counterBoxWidth = [&] {
-        const QFontMetrics m(counterFont);
-        return 8 + 2 + m.horizontalAdvance(positionText) + 20 + m.horizontalAdvance(QStringLiteral("/ 00:00:00:00")) + 4;
+    const int digitPad = 5;         // around the digits: the edit's outline, padding and text margin
+    QFont counterFont = [] {
+        static const QString family = [] {
+            const int id = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/DejaVuSansMono.ttf"));
+            return id >= 0 ? QFontDatabase::applicationFontFamilies(id).value(0) : QString();
+        }();
+        QFont font = family.isEmpty() ? QFontDatabase::systemFont(QFontDatabase::FixedFont) : QFont(family);
+        font.setStyleHint(QFont::Monospace);
+        font.setFixedPitch(true);
+        font.setKerning(false);
+        font.setPixelSize(15);
+        return font;
     }();
-    const int counterBoxHeight = transportButtonSize.height();
-    // position and duration: one monospace face at one size (every digit
-    // the same width and height); the characters sit 1 px closer than the
-    // font's own spacing, which buys the width for a bigger size
-    counterFont.setLetterSpacing(QFont::AbsoluteSpacing, -1);
-    for (qreal points = basePoints * 1.2 + 0.25; points <= basePoints * 2.5; points += 0.25) {
-        QFont bigger = counterFont;
-        bigger.setPointSizeF(points);
-        const QFontMetrics m(bigger);
-        const int width = 2 * counterMargin + counterSpacing + m.horizontalAdvance(positionText) + editChrome
-                          + m.horizontalAdvance(durationText);
-        if (width > counterBoxWidth || m.height() > counterBoxHeight - 4) {
-            break;
-        }
-        counterFont = bigger;
-    }
     const QFontMetrics counterMetrics(counterFont);
-    const QFont durationFont = counterFont;
+    const int digitCell = counterMetrics.horizontalAdvance(QLatin1Char('0'));
+    const int positionWidth = counterMetrics.horizontalAdvance(positionText) + 2 * digitPad;
+    // the slash starts one cell after the position's last digit
+    const int slashPad = qMax(0, digitCell - digitPad);
+    const int durationWidth = slashPad + counterMetrics.horizontalAdvance(durationText) + digitPad;
+    const int counterBoxHeight = transportButtonSize.height();
+    const int counterBoxWidth = 2 * m_counterPanel->frameWidth() + 2 * counterMargin + positionWidth + durationWidth;
+    const int counterRowHeight = counterBoxHeight - 2 * m_counterPanel->frameWidth();
+    // digits have no descenders, so a line centred in the box leaves them
+    // high: drop them until the space above and below is the same
+    const QRect digitInk = counterMetrics.tightBoundingRect(QStringLiteral("0"));
+    const int digitDrop = qBound(0, ((counterMetrics.descent() - counterMetrics.ascent()) - (digitInk.top() + digitInk.bottom())) / 2, 3);
     m_timecodeEdit = new QLineEdit(QStringLiteral("00:00:00:00"), m_counterPanel);
     m_timecodeEdit->setProperty("cliAction", QStringLiteral("seek"));
     m_timecodeEdit->setFont(counterFont);
     m_timecodeEdit->setInputMask(QStringLiteral("99:99:99:99"));
     m_timecodeEdit->setAlignment(Qt::AlignCenter);
-    m_timecodeEdit->setFixedWidth(counterMetrics.horizontalAdvance(positionText) + editChrome);
+    m_timecodeEdit->setFixedSize(positionWidth, counterRowHeight);
+    m_timecodeEdit->setTextMargins(0, 2 * digitDrop, 0, 0);
     // editable look without a heavy box: a thin outline on hover, the
     // highlight colour while editing
     m_timecodeEdit->setStyleSheet(QStringLiteral(
@@ -1567,12 +1591,15 @@ void MainWindow::buildUi() {
     m_timecodeSeekTimer->setInterval(250);
     // the duration: same face and size, dimmed, on the same baseline
     m_positionLabel = new QLabel(durationText, m_counterPanel);
-    m_positionLabel->setFont(durationFont);
-    m_positionLabel->setFixedWidth(QFontMetrics(durationFont).horizontalAdvance(durationText));
+    m_positionLabel->setFont(counterFont);
+    m_positionLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_positionLabel->setContentsMargins(slashPad, 2 * digitDrop, digitPad, 0);
+    m_positionLabel->setFixedSize(durationWidth, counterRowHeight);
     m_positionLabel->setToolTip(QStringLiteral("Duration"));
     // the deck timecode readout: the same face and size, the same box height
     m_deckTimecodeLabel->setFont(counterFont);
-    m_deckTimecodeLabel->setFixedWidth(counterMetrics.horizontalAdvance(positionText) + editChrome);
+    m_deckTimecodeLabel->setFixedWidth(positionWidth);
+    m_deckTimecodeLabel->setContentsMargins(0, 2 * digitDrop, 0, 0);
     m_deckTimecodeLabel->parentWidget()->setFixedHeight(counterBoxHeight);
     m_previewToggleButton = new QPushButton(styleIcon(QStyle::SP_MediaPlay), QStringLiteral("Start Preview"), livePreviewBox);
     m_previewToggleButton->setProperty("cliAction", QStringLiteral("preview"));
@@ -1649,9 +1676,9 @@ void MainWindow::buildUi() {
     transportRow->addSpacing(10);
     auto* counterRow = new QHBoxLayout(m_counterPanel);
     counterRow->setContentsMargins(counterMargin, 0, counterMargin, 0);
-    counterRow->setSpacing(counterSpacing);
-    counterRow->addWidget(m_timecodeEdit, 0, Qt::AlignVCenter);
-    counterRow->addWidget(m_positionLabel, 0, Qt::AlignVCenter);
+    counterRow->setSpacing(0);
+    counterRow->addWidget(m_timecodeEdit);
+    counterRow->addWidget(m_positionLabel);
     m_counterPanel->setFixedSize(counterBoxWidth, counterBoxHeight);
     m_counterPanel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     transportRow->addWidget(m_counterPanel);
@@ -3918,6 +3945,20 @@ QStringList MainWindow::runSelfTest() {
                       && failure.contains(QStringLiteral("Device does not support selected audio input."))
                       && !failure.contains(QStringLiteral("tput")) && !failure.contains(QStringLiteral("Error details")),
                   failure);
+        }
+        {
+            // the counters: the bundled face at one pixel size on every
+            // platform, and a box measured from the digits
+            const QFont face = m_timecodeEdit->font();
+            const QFontInfo drawn(face);
+            const bool bundled = QFileInfo(QStringLiteral(":/fonts/DejaVuSansMono.ttf")).size() > 300000
+                                 && drawn.family() == QStringLiteral("DejaVu Sans Mono") && face.pixelSize() == 15
+                                 && m_positionLabel->font() == face && m_deckTimecodeLabel->font() == face;
+            const int parts = 2 * m_counterPanel->frameWidth() + m_counterPanel->layout()->contentsMargins().left()
+                              + m_counterPanel->layout()->contentsMargins().right() + m_timecodeEdit->width() + m_positionLabel->width();
+            check(QStringLiteral("Counter: one bundled face and a box measured from the digits"),
+                  bundled && m_counterPanel->width() == parts && m_timecodeEdit->height() == m_positionLabel->height(),
+                  QStringLiteral("%1 %2 px, box %3 px for parts %4 px").arg(drawn.family()).arg(face.pixelSize()).arg(m_counterPanel->width()).arg(parts));
         }
         check(QStringLiteral("Codec options: only what the container can hold (FLAC / AAC / Uncompressed / ProRes / HuffYUV)"),
               codecsLimited, codecMisses.join(QStringLiteral("; ")));

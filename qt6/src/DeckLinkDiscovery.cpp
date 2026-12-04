@@ -275,6 +275,43 @@ QString DeckLinkDiscovery::detectInputFormatCode(const QString& deviceName, QStr
     return detected;
 }
 
+QString DeckLinkDiscovery::inputStatusText(const QString& deviceName) {
+    QString text;
+    withDevice(deviceName, [&](IDeckLink* deckLink) {
+        IDeckLinkStatus* status = nullptr;
+        if (deckLink->QueryInterface(IID_IDeckLinkStatus, reinterpret_cast<void**>(&status)) != S_OK || !status) {
+            text = QStringLiteral("no status interface");
+            return false;
+        }
+        auto releaseStatus = qScopeGuard([status] { status->Release(); });
+        QStringList parts;
+        DLBool locked = false;
+        if (status->GetFlag(bmdDeckLinkStatusVideoInputSignalLocked, &locked) == S_OK) {
+            parts << QStringLiteral("signal locked: %1").arg(locked ? QStringLiteral("yes") : QStringLiteral("no"));
+        }
+        DLInt value = 0;
+        if (status->GetInt(bmdDeckLinkStatusDetectedVideoInputMode, &value) == S_OK) {
+            parts << QStringLiteral("detected mode: %1").arg(value ? fourCC(value) : QStringLiteral("none"));
+        }
+        if (status->GetInt(bmdDeckLinkStatusCurrentVideoInputMode, &value) == S_OK) {
+            parts << QStringLiteral("capturing as: %1").arg(value ? fourCC(value) : QStringLiteral("nothing"));
+        }
+        if (status->GetInt(bmdDeckLinkStatusBusy, &value) == S_OK) {
+            QStringList busy;
+            if (value & bmdDeviceCaptureBusy) busy << QStringLiteral("capture");
+            if (value & bmdDevicePlaybackBusy) busy << QStringLiteral("playback");
+            if (value & bmdDeviceSerialPortBusy) busy << QStringLiteral("serial port");
+            parts << QStringLiteral("in use for: %1").arg(busy.isEmpty() ? QStringLiteral("nothing") : busy.join(QStringLiteral(", ")));
+        }
+        if (status->GetInt(bmdDeckLinkStatusCurrentVideoOutputMode, &value) == S_OK && value) {
+            parts << QStringLiteral("output mode: %1").arg(fourCC(value));
+        }
+        text = parts.join(QStringLiteral("; "));
+        return true;
+    }, nullptr);
+    return text;
+}
+
 QString DeckLinkDiscovery::activeOutputModeFourCC(const QString& deviceName, QString* errorMessage) {
     QString modeCode;
     withDevice(deviceName, [&](IDeckLink* deckLink) {

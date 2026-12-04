@@ -298,6 +298,7 @@ private:
     // buildUi() creates the widgets must not copy their defaults over the
     // loaded config (they reset the test pattern / output standard)
     bool m_configLoaded = false;
+    bool m_inputSignalMissing = false;   // the DeckLink preview's card reports no source
     QComboBox* m_captureChannelsCombo = nullptr;
     QCheckBox* m_ffplayMonitorCheck = nullptr;
     QComboBox* m_ffplayAspectCombo = nullptr;

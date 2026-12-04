@@ -148,6 +148,8 @@ int main(int argc, char* argv[]) {
                 QFile(copy).setPermissions(QFile::ReadOwner | QFile::WriteOwner);
             }
             configPath = copy;
+            // and a session log of its own: the user's last session keeps its log
+            BackendController::setSessionLogName(QStringLiteral("VrecordQt6-backend-cli.log"));
         }
         if (!configPath.isEmpty()) {
             MainWindow::setConfigPathOverride(configPath);
@@ -192,6 +194,9 @@ int main(int argc, char* argv[]) {
         } else if (QByteArray(argv[i]) == QByteArray("--apply")) {
             updateTestApply = true;
         }
+    }
+    if (selfTestMode || !screenshotFolder.isEmpty()) {
+        BackendController::setSessionLogName(QStringLiteral("VrecordQt6-backend-selftest.log"));
     }
     // --update-test <release JSON url> [--expect-fail] [--apply]: the updater
     // end to end without a window - check, download, SHA256 verify, unpack

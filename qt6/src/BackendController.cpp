@@ -28,6 +28,7 @@
 namespace {
 bool s_testMode = false;
 QStringList s_sessionArguments;
+QString s_sessionLogName = QStringLiteral("VrecordQt6-backend.log");
 QStringList s_captured;
 
 // ffmpeg's decklink muxer keeps up to 2 x preroll frames scheduled on the
@@ -428,6 +429,23 @@ QString BackendController::sessionFailure(const QString& logPath) {
     return shown.isEmpty() ? reason : reason + QStringLiteral("\n\n") + shown;
 }
 
+QString BackendController::sessionSignalWarning(const QString& logPath) {
+    QFile logFile(logPath);
+    if (!logFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return {};
+    }
+    static const QRegularExpression ansi(QStringLiteral("\x1b\\[[0-9;]*[A-Za-z]"));
+    const QStringList lines = QString::fromUtf8(logFile.readAll()).split(QRegularExpression(QStringLiteral("[\r\n]+")), Qt::SkipEmptyParts);
+    for (QString line : lines) {
+        if (line.contains(QStringLiteral("The capture card reported no input signal"))
+            || line.contains(QStringLiteral("The capture card lost its input signal"))) {
+            line.remove(ansi);
+            return line.trimmed();
+        }
+    }
+    return {};
+}
+
 BackendController::BackendController(const QString& packageRoot, QObject* parent)
     : QObject(parent)
     , m_packageRoot(packageRoot) {}
@@ -513,6 +531,13 @@ FrameFeed* BackendController::startFeed(const QString& kind, const QList<FrameFe
             emit outputAudioLevels(peak, rms);
         }
     });
+    if (isInput) {
+        connect(feed, &FrameFeed::inputSignal, feed, [this, feed](bool present) {
+            if (feed == m_previewFeed) {
+                emit inputSignalPresent(present);
+            }
+        });
+    }
     connect(feed, &FrameFeed::streaming, feed, [this, isInput](const QString& label) {
         QString message = QStringLiteral("streaming (%1)").arg(label);
         if (isInput && m_previewUvc) {
@@ -570,6 +595,10 @@ void BackendController::setSessionArguments(const QStringList& arguments) {
     s_sessionArguments = arguments;
 }
 
+void BackendController::setSessionLogName(const QString& name) {
+    s_sessionLogName = name;
+}
+
 bool BackendController::startRecord(const VrecordConfig& config, QString* errorMessage) {
     if (config.value(QStringLiteral("ID")).trimmed().isEmpty()) {
         if (errorMessage) {
@@ -605,7 +634,7 @@ bool BackendController::startAudioCheck(const VrecordConfig& config, QString* er
 }
 
 QString BackendController::shellLogPath() const {
-    return QDir(Platform::stateDir(m_packageRoot)).filePath(QStringLiteral("VrecordQt6-backend.log"));
+    return QDir(Platform::stateDir(m_packageRoot)).filePath(s_sessionLogName);
 }
 
 bool BackendController::isShellRunning() const {
@@ -949,8 +978,10 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
     // capture straight to a raw pipe: every captured frame is forwarded (no
     // fps filter), probing is cut to the minimum so the first frame arrives
     // as soon as the card locks, and the pipe is flushed per frame
+    // warnings on: the card flags frames without a source, and ffmpeg says
+    // so once when the signal goes and once when it returns
     const QStringList inputHead{QStringLiteral("-nostdin"), QStringLiteral("-hide_banner"),
-                                QStringLiteral("-loglevel"), QStringLiteral("error"),
+                                QStringLiteral("-loglevel"), QStringLiteral("warning"),
                                 QStringLiteral("-fflags"), QStringLiteral("nobuffer"),
                                 QStringLiteral("-probesize"), QStringLiteral("32"),
                                 QStringLiteral("-analyzeduration"), QStringLiteral("0")};
@@ -960,7 +991,10 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
     const QString channelChoice = config.value(QStringLiteral("DECKLINK_AUDIO_CHANNELS_CHOICE"), QStringLiteral("8")).trimmed();
     const QString audioChannels = VrecordOptions::decklinkCaptureChannels(channelChoice);
     const int usedChannels = channelChoice == QStringLiteral("4") ? 4 : audioChannels.toInt();
-    QStringList deviceOptions{QStringLiteral("-video_input"), VrecordOptions::ffmpegVideoInput(config.value(QStringLiteral("VIDEO_INPUT_CHOICE"))),
+    // -draw_bars 0: frames without a source stay black (ffmpeg would paint
+    // colour bars into them, which reads as a signal); the pane says so
+    QStringList deviceOptions{QStringLiteral("-draw_bars"), QStringLiteral("0"),
+                              QStringLiteral("-video_input"), VrecordOptions::ffmpegVideoInput(config.value(QStringLiteral("VIDEO_INPUT_CHOICE"))),
                               QStringLiteral("-raw_format"), QStringLiteral("uyvy422"),
                               QStringLiteral("-audio_input"), VrecordOptions::ffmpegAudioInput(config.value(QStringLiteral("AUDIO_INPUT_CHOICE"))),
                               QStringLiteral("-channels"), audioChannels};

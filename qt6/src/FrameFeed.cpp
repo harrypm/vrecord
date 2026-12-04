@@ -124,6 +124,10 @@ void FrameFeed::appendStderr(const QByteArray& data) {
             }
             m_blockPeak.clear();
             m_blockRms.clear();
+        } else if (line.contains("No input signal detected")) {
+            emit inputSignal(false);
+        } else if (line.contains("- Input returned")) {
+            emit inputSignal(true);
         } else if (!line.isEmpty()) {
             messages.append(line).append('\n');
         }

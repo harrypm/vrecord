@@ -661,6 +661,10 @@ int MainWindow::cliSession(const QString& action, double seconds, QJsonObject* s
     }
     disconnect(finished);
     step->insert(QStringLiteral("backendLog"), m_backend.shellLogPath());
+    if (action == QLatin1String("record") && running) {
+        const QString warning = BackendController::sessionSignalWarning(m_backend.shellLogPath());
+        checks.add(QStringLiteral("input signal"), warning.isEmpty(), warning.isEmpty() ? QStringLiteral("no loss reported") : warning);
+    }
 
     if (action == QLatin1String("record") && running) {
         const QFileInfo file(output);
@@ -962,8 +966,7 @@ int MainWindow::cliCommand(const QStringList& command, QJsonObject* step) {
             out(QStringLiteral("    video outputs: %1").arg(DeckLinkDiscovery::connectionNamesFromMask(device.videoOutputConnections).join(QStringLiteral(", "))));
             out(QStringLiteral("    audio inputs:  %1").arg(DeckLinkDiscovery::audioInputNamesFromMask(device.audioInputConnections).join(QStringLiteral(", "))));
             out(QStringLiteral("    input modes:   %1").arg(DeckLinkDiscovery::inputModeCodes(device.ffmpegName).join(QLatin1Char(' '))));
-            const QString detected = DeckLinkDiscovery::detectInputFormatCode(device.ffmpegName, nullptr, true);
-            out(QStringLiteral("    input signal:  %1").arg(detected.isEmpty() ? QStringLiteral("none detected") : detected));
+            out(QStringLiteral("    input status:  %1").arg(DeckLinkDiscovery::inputStatusText(device.ffmpegName)));
             list.append(device.ffmpegName);
         }
         if (m_devices.isEmpty()) {
@@ -1051,6 +1054,8 @@ int MainWindow::cliCommand(const QStringList& command, QJsonObject* step) {
         disconnect(modes);
         Checks checks;
         checks.add(QStringLiteral("preview frames"), frames > 0, QStringLiteral("%1 frames%2").arg(frames).arg(mode.isEmpty() ? QString() : QStringLiteral(", input %1").arg(mode)));
+        checks.add(QStringLiteral("input signal"), !m_inputSignalMissing,
+                   m_inputSignalMissing ? QStringLiteral("the card reports no signal on its input") : QStringLiteral("no loss reported"));
         step->insert(QStringLiteral("frames"), frames);
         step->insert(QStringLiteral("checks"), checks.list);
         return finish(checks.ok ? 0 : 1);

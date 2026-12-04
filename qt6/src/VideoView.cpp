@@ -69,6 +69,13 @@ void VideoView::setMessage(const QString& message) {
     update();
 }
 
+void VideoView::setNotice(const QString& notice) {
+    if (m_notice != notice) {
+        m_notice = notice;
+        update();
+    }
+}
+
 void VideoView::setCaption(const QString& caption) {
     m_caption = caption;
     update();
@@ -95,6 +102,19 @@ void VideoView::paintEvent(QPaintEvent*) {
     painter.setPen(Qt::white);
     if (!m_message.isEmpty()) {
         painter.drawText(picture.adjusted(8, 8, -8, -8), Qt::AlignCenter | Qt::TextWordWrap, m_message);
+    }
+    if (!m_notice.isEmpty() && m_message.isEmpty()) {
+        // over the picture, on its own band, so it reads on any content
+        QFont bold = painter.font();
+        bold.setBold(true);
+        painter.save();
+        painter.setFont(bold);
+        const QRect area = picture.adjusted(12, 12, -12, -12);
+        QRect text = painter.boundingRect(area, Qt::AlignCenter | Qt::TextWordWrap, m_notice);
+        text = text.adjusted(-12, -8, 12, 8).intersected(picture);
+        painter.fillRect(text, QColor(150, 20, 20, 225));
+        painter.drawText(area, Qt::AlignCenter | Qt::TextWordWrap, m_notice);
+        painter.restore();
     }
     QString overlay = m_caption;
     if (!m_frame.isNull() && m_fps > 0) {

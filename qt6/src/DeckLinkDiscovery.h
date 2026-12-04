@@ -40,6 +40,9 @@ public:
     // The Intensity Pro 4K reports 'locked: NO' even mid-capture while the
     // detected mode is live; idle, the driver keeps the last detected mode.
     static QString detectInputFormatCode(const QString& deviceName, QString* errorMessage = nullptr, bool allowStale = false);
+    // the card's own view of its input, for diagnosis: signal lock, the mode
+    // it detected, the mode it is capturing and what holds it
+    static QString inputStatusText(const QString& deviceName);
     // Desktop Video driver / API version ("15.3"), empty if not installed
     static QString driverVersion();
 

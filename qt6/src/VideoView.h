@@ -22,6 +22,8 @@ public:
     void clearFrame(const QString& message = {});
     void setMessage(const QString& message);
     void setCaption(const QString& caption);
+    // a warning over the picture that stays until cleared (no input signal)
+    void setNotice(const QString& notice);
 
     bool hasHeightForWidth() const override { return true; }
     int heightForWidth(int width) const override;
@@ -37,6 +39,7 @@ private:
     QImage m_frame;
     QString m_message;
     QString m_caption;
+    QString m_notice;
     QElapsedTimer m_clock;
     qint64 m_lastFrameNs = 0;
     double m_fps = 0.0;

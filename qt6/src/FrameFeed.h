@@ -51,6 +51,9 @@ signals:
     void streaming(const QString& label);    // first frame of an attempt arrived
     void attemptFailed(const QString& label, const QString& message);
     void ended(bool hadFrames, const QString& message);  // process gone (not on stop())
+    // a DeckLink capture's frames carry (false) or carry again (true) a
+    // source: ffmpeg's "No input signal detected" / "Input returned"
+    void inputSignal(bool present);
     // per-channel audio levels in dBFS (only for commands that meter audio)
     void audioLevels(const QVector<float>& peakDb, const QVector<float>& rmsDb);
 

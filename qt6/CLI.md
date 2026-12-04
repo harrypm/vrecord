@@ -35,7 +35,7 @@ From a package, run the packaged binary the same way (the AppImage takes the sam
 | `--clean` | Delete a scratch run's recording folder when every step passed. A failing run keeps its files. |
 | `--verbose` | Print the activity log as it happens. |
 
-`run` and `matrix` also imply `--scratch`, so automated runs never change the user's settings or write into their recording folder.
+`run` and `matrix` also imply `--scratch`, so automated runs never change the user's settings or write into their recording folder. Scratch runs write their session log to `VrecordQt6-backend-cli.log` (the self-test to `VrecordQt6-backend-selftest.log`), so the log of the user's last session stays as it was.
 
 The exit code is 0 when every step passed and 1 otherwise. Options are parsed before the first command; `;` (quoted or escaped in the shell) separates commands that run in the same window, in order.
 
@@ -48,14 +48,14 @@ The exit code is 0 when every step passed and 1 otherwise. Options are parsed be
 | `set KEY=VALUE...` | the controls | Refused exactly where the GUI refuses. |
 | `save` | Save Settings | |
 | `summary` | Summary and Validation panels | Fails when validation reports an error. |
-| `devices` | Refresh Devices | DeckLink devices, with what each card has: video inputs and outputs, audio inputs, the modes it can capture and the signal on its input. The GUI offers exactly these. |
+| `devices` | Refresh Devices | DeckLink devices, with what each card has: video inputs and outputs, audio inputs, the modes it can capture, and the card's own input status (signal locked, detected mode, what is using it). The GUI offers exactly these inputs and modes. |
 | `uvc-devices` | UVC tab refresh | Devices and the chosen device's modes. |
 | `uvc-controls [NAME=VALUE...]` | UVC device controls | List, or set by name (`brightness=140`, `input=Composite`, `standard=NTSC-M`). |
 | `uvc-reset` | Defaults | |
 | `record [SECONDS]` | Record | Records for SECONDS (or the configured recording time), then checks the result. |
 | `passthrough SECONDS` | Passthrough | Stopped after SECONDS, as closing its window does. |
 | `audio-check SECONDS` | Audio Check | Same. |
-| `preview SECONDS` | Start Preview | Fails when no frame arrives. |
+| `preview SECONDS` | Start Preview | Fails when no frame arrives, or when the DeckLink card reports no signal on its input (the GUI shows NO INPUT SIGNAL over the pane). |
 | `play-file [FILE] [SECONDS]` | Play File to Output | |
 | `pause` | play / pause | |
 | `step FRAMES` | step buttons | `-100`, `-1`, `1`, `100`, or any count. |
@@ -86,7 +86,8 @@ After `record`, the step passes only when all of these hold:
 - the file exists, in the container chosen, with the chosen video codec (v210 or 8-bit uncompressed by bit depth) and audio codec (24- or 16-bit PCM by bit depth);
 - its duration is within one second of the recording time;
 - the whole file decodes without an error;
-- the side files that were chosen exist: the access MP4 (which also has to decode), the framemd5 and the QCTools report.
+- the side files that were chosen exist: the access MP4 (which also has to decode), the framemd5 and the QCTools report;
+- the capture card did not report a missing input signal during the recording (the GUI shows the same warning when the session ends).
 
 The report lists every check, the probe results and every file the session wrote.
 

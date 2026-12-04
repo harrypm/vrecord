@@ -36,9 +36,14 @@ public:
     // session (the command line's --test-signal passes -s: the shell's
     // built-in test signal instead of a capture device)
     static void setSessionArguments(const QStringList& arguments);
+    // the session log's file name: test and scratch runs keep their own, so
+    // they never overwrite the log of the user's last session
+    static void setSessionLogName(const QString& name);
     // why a session failed, read from its log: a plain reason where the
     // failure is a known one, then the tools' own error lines
     static QString sessionFailure(const QString& logPath);
+    // a session that ran but says its input signal was missing: that line
+    static QString sessionSignalWarning(const QString& logPath);
     static bool testMode();
     static QStringList capturedCommands();
     static void clearCaptured();
@@ -101,6 +106,8 @@ signals:
     void inputFrame(const QImage& frame);
     void outputFrame(const QImage& frame);
     void inputStatus(const QString& message);
+    // the DeckLink preview's frames have a source (true) or not (false)
+    void inputSignalPresent(bool present);
     void outputStatus(const QString& message);
     void shellStarted(const QString& mode);
     void shellFinished(const QString& mode, int exitCode, const QString& message);
