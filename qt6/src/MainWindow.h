@@ -74,6 +74,11 @@ private slots:
     void startPassthrough();
     bool confirmInputStandard();
     void followInputMode(const QString& formatCode);
+    // Standard "Auto" follows the input until a session starts; a standard
+    // picked by hand is used as it is (STANDARD_ENFORCE_CHOICE)
+    bool standardIsAuto() const;
+    QString inputStandard() const;
+    void updateStandardState();
     // UVC analog input: follow a switch of standard (stop the preview, set
     // the device's standard, size, rate and field order, start it again)
     void onUvcStandardChanged(int lines);
@@ -191,7 +196,8 @@ private:
     QComboBox* m_playbackPassCombo = nullptr;
     QComboBox* m_bitDepthCombo = nullptr;
     QComboBox* m_aspectRatioCombo = nullptr;
-    QCheckBox* m_enforceStandardCheck = nullptr;   // STANDARD_ENFORCE_CHOICE
+    QLabel* m_standardStateLabel = nullptr;        // what the Standard is doing: following, locked, set by hand
+    QString m_autoStandard;                        // Standard "Auto": the standard the input last locked
     QCheckBox* m_enforceAspectCheck = nullptr;     // ASPECT_ENFORCE_CHOICE
     QComboBox* m_audioBitDepthCombo = nullptr;     // AUDIO_BIT_DEPTH_CHOICE (Decklink)
     QComboBox* m_audioModeBitDepthCombo = nullptr; // the same choice on the Audio tab
@@ -305,6 +311,7 @@ private:
     QComboBox* m_outputRateCombo = nullptr;
     QCheckBox* m_gpuDecodeCheck = nullptr;
     QMap<QString, QStringList> m_outputModeCache;   // device -> its output mode codes
+    QMap<QString, QStringList> m_inputModeCache;    // device -> its input mode codes
     QTimer* m_autosaveTimer = nullptr;
     VideoView* m_inputView = nullptr;
     VideoView* m_outputView = nullptr;

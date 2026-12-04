@@ -21,7 +21,8 @@ inline QStringList videoInputs() {
 }
 
 inline QStringList audioInputs() {
-    return {QStringLiteral("Analog"), QStringLiteral("SDI Embedded Audio"), QStringLiteral("Digital Audio (AES/EBU)")};
+    return {QStringLiteral("Analog"), QStringLiteral("SDI Embedded Audio"), QStringLiteral("Digital Audio (AES/EBU)"),
+            QStringLiteral("Analog (XLR)"), QStringLiteral("Analog (RCA)"), QStringLiteral("Microphone")};
 }
 
 inline QStringList containers() {
@@ -255,6 +256,9 @@ inline QString ffmpegVideoInput(const QString& choice) {
 inline QString ffmpegAudioInput(const QString& choice) {
     if (choice == QStringLiteral("SDI Embedded Audio")) return QStringLiteral("embedded");
     if (choice == QStringLiteral("Digital Audio (AES/EBU)")) return QStringLiteral("aes_ebu");
+    if (choice == QStringLiteral("Analog (XLR)")) return QStringLiteral("analog_xlr");
+    if (choice == QStringLiteral("Analog (RCA)")) return QStringLiteral("analog_rca");
+    if (choice == QStringLiteral("Microphone")) return QStringLiteral("microphone");
     return QStringLiteral("analog");
 }
 

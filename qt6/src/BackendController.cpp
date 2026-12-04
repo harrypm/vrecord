@@ -337,7 +337,8 @@ QString lastLogLines(const QString& logPath, int count) {
         line.remove(ansi);
         line = line.trimmed();
         // skip ffmpeg progress and ffplay's per-frame status ("1.23 A-V: ... aq=")
-        if (!line.isEmpty() && !line.startsWith(QStringLiteral("frame=")) && !line.contains(QStringLiteral(" aq="))
+        if (!line.isEmpty() && !line.startsWith(QStringLiteral("frame=")) && !line.startsWith(QStringLiteral("tput:"))
+            && !line.contains(QStringLiteral(" aq="))
             && !line.contains(QStringLiteral("A-V:"))) {
             kept.prepend(line);
         }
@@ -377,6 +378,54 @@ int parseRational(const QString& text, int* num, int* den) {
     }
     return 0;
 }
+}
+
+// Why a session failed, from its log: a plain reason for the failures we
+// know, then the tools' own error lines. The shell's closing lines (its
+// "unexpected way" notice and the command it ran) say nothing about the cause.
+QString BackendController::sessionFailure(const QString& logPath) {
+    QFile logFile(logPath);
+    if (!logFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return {};
+    }
+    const QStringList lines = QString::fromUtf8(logFile.readAll()).split(QRegularExpression(QStringLiteral("[\r\n]+")), Qt::SkipEmptyParts);
+    static const QRegularExpression ansi(QStringLiteral("\x1b\\[[0-9;]*[A-Za-z]"));
+    static const QRegularExpression errorWords(QStringLiteral("error|not support|could not|cannot|can't|failed|invalid|no such|denied|unable|not found|already in use"),
+                                               QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression ffmpegContext(QStringLiteral("^\\[[^\\]]*@ 0x[0-9a-f]+\\]\\s*"));
+    QStringList errors;
+    for (QString line : lines) {
+        line.remove(ansi);
+        line = line.trimmed();
+        if (line.isEmpty() || line.startsWith(QStringLiteral("tput:")) || line.startsWith(QStringLiteral("frame="))
+            || line.contains(QStringLiteral(" aq=")) || line.contains(QStringLiteral("A-V:"))
+            || line.contains(QStringLiteral("Error details:")) || line.contains(QStringLiteral("in an unexpected way"))
+            || !errorWords.match(line).hasMatch()) {
+            continue;
+        }
+        line.remove(ffmpegContext);
+        if (!errors.contains(line)) {
+            errors << line;
+        }
+    }
+    const QString all = errors.join(QLatin1Char('\n'));
+    QString reason;
+    if (all.contains(QStringLiteral("does not support selected audio input"))) {
+        reason = QStringLiteral("The capture card does not have the chosen Audio Input. Choose one the card has (Decklink tab, Audio Input).");
+    } else if (all.contains(QStringLiteral("does not support selected video input"))) {
+        reason = QStringLiteral("The capture card does not have the chosen Video Input. Choose one the card has (Decklink tab, Video Input).");
+    } else if (all.contains(QStringLiteral("Cannot Autodetect input stream or No signal"))) {
+        reason = QStringLiteral("The capture card found no signal on its input. Check the source is playing and the Video Input matches the cable.");
+    } else if (all.contains(QStringLiteral("Cannot enable video input")) || all.contains(QStringLiteral("Cannot enable audio input"))) {
+        reason = QStringLiteral("The capture card refused to start - another program (or another Vrecord session) may be using it, or it cannot capture the chosen Standard.");
+    } else if (all.contains(QStringLiteral("Could not create DeckLink iterator"))) {
+        reason = QStringLiteral("The DeckLink driver did not answer. Check Desktop Video is installed and the card is listed in Desktop Video Setup.");
+    }
+    const QString shown = QStringList(errors.mid(qMax(0, errors.size() - 6))).join(QLatin1Char('\n'));
+    if (reason.isEmpty()) {
+        return shown;
+    }
+    return shown.isEmpty() ? reason : reason + QStringLiteral("\n\n") + shown;
 }
 
 BackendController::BackendController(const QString& packageRoot, QObject* parent)
@@ -655,7 +704,12 @@ bool BackendController::startShellSession(const QString& mode, const QStringList
     // EOF instead of a hang if the shell ever falls back to a prompt
     process->setStandardInputFile(QProcess::nullDevice());
     connect(process, &QProcess::finished, this, [this, process, mode](int exitCode, QProcess::ExitStatus status) {
-        QString message = lastLogLines(shellLogPath(), 6);
+        // a failed session: the reason and the tools' error lines; otherwise
+        // (and when the log names no error) its closing lines
+        QString message = status == QProcess::NormalExit && exitCode == 0 ? QString() : sessionFailure(shellLogPath());
+        if (message.isEmpty()) {
+            message = lastLogLines(shellLogPath(), 6);
+        }
         if (status == QProcess::CrashExit && message.isEmpty()) {
             message = QStringLiteral("the backend was terminated");
         }

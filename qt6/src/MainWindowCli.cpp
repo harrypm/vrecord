@@ -239,7 +239,6 @@ QList<MainWindow::CliSetting> MainWindow::cliSettings() const {
         {QStringLiteral("PLAYBACKVIEW_CHOICE_PASS"), m_playbackPassCombo},
         {QStringLiteral("VIDEO_BIT_DEPTH_CHOICE"), m_bitDepthCombo},
         {QStringLiteral("ASPECT_RATIO_CHOICE"), m_aspectRatioCombo},
-        {QStringLiteral("STANDARD_ENFORCE_CHOICE"), m_enforceStandardCheck},
         {QStringLiteral("ASPECT_ENFORCE_CHOICE"), m_enforceAspectCheck},
         {QStringLiteral("DVRESCUE_INPUT_CHOICE"), m_dvDeviceCombo},
         {QStringLiteral("DV_CONTAINER_CHOICE"), m_dvContainerCombo},
@@ -307,6 +306,9 @@ QString MainWindow::cliValue(const CliSetting& setting) {
     if (setting.key == QLatin1String("DURATION")) {
         return durationText(m_durationHoursEdit->text().toDouble() * 3600 + m_durationMinutesEdit->text().toDouble() * 60
                             + m_durationSecondsEdit->text().toDouble());
+    }
+    if (setting.key == QLatin1String("STANDARD_CHOICE") && standardIsAuto()) {
+        return QStringLiteral("Auto");   // the config holds the standard Auto last followed
     }
     if (!setting.frontendOnly) {
         return m_config.value(setting.key);
@@ -518,8 +520,10 @@ QStringList MainWindow::cliParityProblems() {
         bound.insert(radio);
     }
     // every key the GUI writes to the config is settable (the names of the
-    // chosen UVC devices and the file-play auto flag follow other controls)
-    const QSet<QString> derived{QStringLiteral("UVC_VIDEO_DEVICE_NAME"), QStringLiteral("UVC_AUDIO_DEVICE_NAME"), QStringLiteral("FILEPLAY_AUTO_CHOICE")};
+    // chosen UVC devices and the file-play auto flag follow other controls,
+    // and STANDARD_ENFORCE_CHOICE is the Standard being Auto or picked by hand)
+    const QSet<QString> derived{QStringLiteral("UVC_VIDEO_DEVICE_NAME"), QStringLiteral("UVC_AUDIO_DEVICE_NAME"), QStringLiteral("FILEPLAY_AUTO_CHOICE"),
+                                QStringLiteral("STANDARD_ENFORCE_CHOICE")};
     VrecordConfig saved = m_config;
     m_config.values.clear();
     const bool loaded = m_configLoaded;
@@ -953,6 +957,13 @@ int MainWindow::cliCommand(const QStringList& command, QJsonObject* step) {
         for (const DeckLinkDeviceInfo& device : m_devices) {
             out(QStringLiteral("  %1 (%2)%3").arg(device.ffmpegName, device.modelName,
                                                   device.supportsFullDuplex ? QStringLiteral(", full duplex") : QString()));
+            // what the card has: the choices the GUI offers for it
+            out(QStringLiteral("    video inputs:  %1").arg(DeckLinkDiscovery::connectionNamesFromMask(device.videoInputConnections).join(QStringLiteral(", "))));
+            out(QStringLiteral("    video outputs: %1").arg(DeckLinkDiscovery::connectionNamesFromMask(device.videoOutputConnections).join(QStringLiteral(", "))));
+            out(QStringLiteral("    audio inputs:  %1").arg(DeckLinkDiscovery::audioInputNamesFromMask(device.audioInputConnections).join(QStringLiteral(", "))));
+            out(QStringLiteral("    input modes:   %1").arg(DeckLinkDiscovery::inputModeCodes(device.ffmpegName).join(QLatin1Char(' '))));
+            const QString detected = DeckLinkDiscovery::detectInputFormatCode(device.ffmpegName, nullptr, true);
+            out(QStringLiteral("    input signal:  %1").arg(detected.isEmpty() ? QStringLiteral("none detected") : detected));
             list.append(device.ffmpegName);
         }
         if (m_devices.isEmpty()) {
@@ -1261,6 +1272,8 @@ int MainWindow::runCli(const QStringList& command, const CliOptions& options) {
         QDir(runFolder).removeRecursively();
         QDir().rmdir(QFileInfo(runFolder).absolutePath());   // cli-output itself, once empty
         out(QStringLiteral("removed %1").arg(QDir::toNativeSeparators(runFolder)));
+    } else if (!runFolder.isEmpty() && QDir().rmdir(runFolder)) {
+        QDir().rmdir(QFileInfo(runFolder).absolutePath());   // a run that wrote nothing leaves no folder
     }
     out(failures == 0 ? QStringLiteral("PASS") : QStringLiteral("FAIL: %1 step(s) failed").arg(failures));
     return failures == 0 ? 0 : 1;

@@ -92,6 +92,9 @@ QVector<DeckLinkDeviceInfo> DeckLinkDiscovery::enumerateDevices(QString* errorMe
             if (attributes->GetInt(BMDDeckLinkVideoOutputConnections, &value) == S_OK) {
                 info.videoOutputConnections = value;
             }
+            if (attributes->GetInt(BMDDeckLinkAudioInputConnections, &value) == S_OK) {
+                info.audioInputConnections = value;
+            }
             if (attributes->GetInt(BMDDeckLinkDuplex, &value) == S_OK) {
                 info.supportsFullDuplex = (value == bmdDuplexFull);
             }
@@ -165,6 +168,54 @@ QStringList DeckLinkDiscovery::connectionNamesFromMask(qint64 mask) {
         }
     }
     return names;
+}
+
+QStringList DeckLinkDiscovery::audioInputNamesFromMask(qint64 mask) {
+    QStringList names;
+    const struct { qint64 bit; const char* name; } mapping[] = {
+        {bmdAudioConnectionEmbedded, "SDI Embedded Audio"},
+        {bmdAudioConnectionAESEBU, "Digital Audio (AES/EBU)"},
+        {bmdAudioConnectionAnalog, "Analog"},
+        {bmdAudioConnectionAnalogXLR, "Analog (XLR)"},
+        {bmdAudioConnectionAnalogRCA, "Analog (RCA)"},
+        {bmdAudioConnectionMicrophone, "Microphone"},
+    };
+    for (const auto& entry : mapping) {
+        if (mask & entry.bit) {
+            names << QLatin1String(entry.name);
+        }
+    }
+    return names;
+}
+
+QStringList DeckLinkDiscovery::inputModeCodes(const QString& deviceName, QString* errorMessage) {
+    QStringList codes;
+    withDevice(deviceName, [&](IDeckLink* deckLink) {
+        IDeckLinkInput* input = nullptr;
+        if (deckLink->QueryInterface(IID_IDeckLinkInput, reinterpret_cast<void**>(&input)) != S_OK || !input) {
+            if (errorMessage) {
+                *errorMessage = QStringLiteral("Device %1 has no video input.").arg(deviceName);
+            }
+            return false;
+        }
+        auto releaseInput = qScopeGuard([input] { input->Release(); });
+        IDeckLinkDisplayModeIterator* modes = nullptr;
+        if (input->GetDisplayModeIterator(&modes) != S_OK || !modes) {
+            if (errorMessage) {
+                *errorMessage = QStringLiteral("Device %1 did not list its input modes.").arg(deviceName);
+            }
+            return false;
+        }
+        IDeckLinkDisplayMode* mode = nullptr;
+        while (modes->Next(&mode) == S_OK && mode) {
+            codes << fourCC(mode->GetDisplayMode());
+            mode->Release();
+            mode = nullptr;
+        }
+        modes->Release();
+        return true;
+    }, errorMessage);
+    return codes;
 }
 
 QStringList DeckLinkDiscovery::outputModeCodes(const QString& deviceName, QString* errorMessage) {

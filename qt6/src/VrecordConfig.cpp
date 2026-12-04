@@ -255,7 +255,9 @@ QString VrecordConfig::summary() const {
         lines << QStringLiteral("Container: %1").arg(value(QStringLiteral("CONTAINER_CHOICE")));
         lines << QStringLiteral("Video Codec: %1").arg(value(QStringLiteral("VIDEO_CODEC_CHOICE")));
         lines << QStringLiteral("Audio Codec: %1").arg(value(QStringLiteral("AUDIO_CODEC_CHOICE")));
-        lines << QStringLiteral("Standard: %1").arg(value(QStringLiteral("STANDARD_CHOICE")));
+        lines << QStringLiteral("Standard: %1%2").arg(value(QStringLiteral("STANDARD_CHOICE")),
+                                                      value(QStringLiteral("STANDARD_ENFORCE_CHOICE")) == QStringLiteral("true")
+                                                          ? QStringLiteral(" (set by hand)") : QStringLiteral(" (Auto - follows the input)"));
     } else if (deviceInput == QStringLiteral("3")) {
         lines << QStringLiteral("Device Input: UVC");
         lines << QStringLiteral("Video Device: %1").arg(value(QStringLiteral("UVC_VIDEO_DEVICE_NAME"), value(QStringLiteral("UVC_VIDEO_DEVICE"))));

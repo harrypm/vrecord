@@ -381,6 +381,7 @@ MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
         }
         m_outputView->clearFrame(QStringLiteral("Output released to the %1 session").arg(mode));
         updatePreviewButton();
+        updateStandardState();
         appendActivity(QStringLiteral("backend: %1 started").arg(mode));
     });
     connect(&m_backend, &BackendController::shellFinished, this, [this](const QString& mode, int exitCode, const QString& message) {
@@ -388,6 +389,7 @@ MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
             m_uvcControls->rearmStandardWatch();   // a switch held back during the session
         }
         m_recordButton->setText(QStringLiteral("Record"));
+        updateStandardState();
         appendActivity(QStringLiteral("backend: %1 finished (exit %2)").arg(mode).arg(exitCode));
         if (exitCode != 0) {
             showError(QStringLiteral("The %1 session ended with exit code %2.\n\n%3\n\nFull log: %4")
@@ -969,7 +971,11 @@ void MainWindow::buildUi() {
     m_videoInputCombo = makeCombo(VrecordOptions::videoInputs());
     m_audioInputCombo = makeCombo(VrecordOptions::audioInputs());
     m_audioMappingCombo = makeCombo(VrecordOptions::channelMappings());
-    m_standardCombo = makeCombo(VrecordOptions::standards());
+    m_standardCombo = makeCombo(QStringList{QStringLiteral("Auto")} + VrecordOptions::standards());
+    m_standardCombo->setToolTip(QStringLiteral("Auto: the Standard follows the mode the card locks on the input, and the preview switches with it.\n"
+                                               "It is held for the length of a recording, Passthrough or Audio Check.\n"
+                                               "A standard picked here is captured as it is, whatever the input sends.\n"
+                                               "Only the modes the card can capture are listed."));
     m_videoOutputConnectionCombo = makeCombo({QStringLiteral("Auto"),
                                               QStringLiteral("SDI"),
                                               QStringLiteral("HDMI"),
@@ -978,9 +984,8 @@ void MainWindow::buildUi() {
                                               QStringLiteral("S-Video")});
     m_bitDepthCombo = makeCombo(VrecordOptions::bitDepths());
     m_aspectRatioCombo = makeCombo(VrecordOptions::aspectRatios());
-    m_enforceStandardCheck = makeCheckBox(QStringLiteral("Enforce manual selection"));
-    m_enforceStandardCheck->setToolTip(QStringLiteral("Unticked: the Standard follows the mode the card locks on the input, and the preview switches with it.\n"
-                                                      "Ticked: always capture the Standard chosen here, whatever the input sends."));
+    m_standardStateLabel = new QLabel(this);
+    m_standardStateLabel->setWordWrap(true);
     m_enforceAspectCheck = makeCheckBox(QStringLiteral("Enforce manual selection"));
     m_enforceAspectCheck->setToolTip(QStringLiteral("Unticked: the aspect ratio follows the input - 16/9 for HD and larger, and for PAL\n"
                                                     "the widescreen signalling (WSS) on line 23 when the source sends it.\n"
@@ -1037,7 +1042,7 @@ void MainWindow::buildUi() {
     deckInputLayout->addWidget(m_bitDepthCombo, 3, 2);
     deckInputLayout->addWidget(new QLabel(QStringLiteral("Display Aspect Ratio"), deckInputBox), 2, 3);
     deckInputLayout->addWidget(m_aspectRatioCombo, 3, 3);
-    deckInputLayout->addWidget(m_enforceStandardCheck, 4, 1);
+    deckInputLayout->addWidget(m_standardStateLabel, 4, 1);
     deckInputLayout->addWidget(m_enforceAspectCheck, 4, 3);
 
     auto* deckOutputBox = new QGroupBox(QStringLiteral("Output file options"), deckTab);
@@ -2229,15 +2234,16 @@ void MainWindow::buildUi() {
         restartPreviewIfRunning();
     });
     connect(m_videoInputCombo, &QComboBox::activated, this, [restartPreviewIfRunning](int) { restartPreviewIfRunning(); });
-    connect(m_standardCombo, &QComboBox::activated, this, [restartPreviewIfRunning](int) { restartPreviewIfRunning(); });
-    connect(m_aspectRatioCombo, &QComboBox::activated, this, [restartPreviewIfRunning](int) { restartPreviewIfRunning(); });
-    // enforcing switches the preview between autodetect and the chosen mode
-    connect(m_enforceStandardCheck, &QCheckBox::clicked, this, [this, restartPreviewIfRunning](bool on) {
+    // Auto <-> a standard picked by hand switches the preview between
+    // following the input and capturing the chosen mode
+    connect(m_standardCombo, &QComboBox::activated, this, [this, restartPreviewIfRunning](int) {
         m_enforcedInputNotice.clear();
-        appendActivity(on ? QStringLiteral("Standard enforced: capturing %1 whatever the input sends").arg(m_standardCombo->currentText())
-                          : QStringLiteral("Standard follows the input mode"));
+        appendActivity(standardIsAuto() ? QStringLiteral("Standard: Auto - follows the input (now %1)").arg(inputStandard())
+                                        : QStringLiteral("Standard set by hand: capturing %1 whatever the input sends").arg(inputStandard()));
+        updateStandardState();
         restartPreviewIfRunning();
     });
+    connect(m_aspectRatioCombo, &QComboBox::activated, this, [restartPreviewIfRunning](int) { restartPreviewIfRunning(); });
     connect(m_enforceAspectCheck, &QCheckBox::clicked, this, [this](bool on) {
         appendActivity(on ? QStringLiteral("Aspect ratio enforced: %1").arg(m_aspectRatioCombo->currentText())
                           : QStringLiteral("Aspect ratio follows the input (HD: 16/9, PAL: WSS)"));
@@ -2358,7 +2364,15 @@ void MainWindow::populateFromConfig() {
     setChoice(m_videoInputCombo, m_config.value(QStringLiteral("VIDEO_INPUT_CHOICE")), QStringLiteral("SDI"));
     setChoice(m_audioInputCombo, m_config.value(QStringLiteral("AUDIO_INPUT_CHOICE")), QStringLiteral("SDI Embedded Audio"));
     setChoice(m_audioMappingCombo, m_config.value(QStringLiteral("AUDIO_MAPPING_CHOICE")), QStringLiteral("1 Stereo Track (From Channels 1 & 2)"));
-    setChoice(m_standardCombo, m_config.value(QStringLiteral("STANDARD_CHOICE")), QStringLiteral("NTSC"));
+    {
+        // the config keeps a real standard for the shell; Auto is
+        // STANDARD_ENFORCE_CHOICE=false, and the saved standard is where it starts
+        const QString saved = m_config.value(QStringLiteral("STANDARD_CHOICE"));
+        m_autoStandard = VrecordOptions::standards().contains(saved) ? saved : QStringLiteral("NTSC");
+        const bool byHand = m_config.value(QStringLiteral("STANDARD_ENFORCE_CHOICE")) == QStringLiteral("true");
+        setChoice(m_standardCombo, byHand ? saved : QStringLiteral("Auto"), QStringLiteral("Auto"));
+        updateStandardState();
+    }
     setChoice(m_embedLogsCombo, m_config.value(QStringLiteral("EMBED_LOGS_CHOICE")), QStringLiteral("Yes"));
     setChoice(m_containerCombo, m_config.value(QStringLiteral("CONTAINER_CHOICE")), QStringLiteral("Matroska"));
     setChoice(m_videoCodecCombo, m_config.value(QStringLiteral("VIDEO_CODEC_CHOICE")), QStringLiteral("FFV1 version 3"));
@@ -2367,7 +2381,6 @@ void MainWindow::populateFromConfig() {
     setChoice(m_playbackPassCombo, m_config.value(QStringLiteral("PLAYBACKVIEW_CHOICE_PASS")), QStringLiteral("Visual"));
     setChoice(m_bitDepthCombo, m_config.value(QStringLiteral("VIDEO_BIT_DEPTH_CHOICE")), QStringLiteral("10 bit"));
     setChoice(m_aspectRatioCombo, m_config.value(QStringLiteral("ASPECT_RATIO_CHOICE")), QStringLiteral("4/3"));
-    m_enforceStandardCheck->setChecked(m_config.value(QStringLiteral("STANDARD_ENFORCE_CHOICE")) == QStringLiteral("true"));
     m_enforceAspectCheck->setChecked(m_config.value(QStringLiteral("ASPECT_ENFORCE_CHOICE")) == QStringLiteral("true"));
     setChoice(m_audioBitDepthCombo, m_config.value(QStringLiteral("AUDIO_BIT_DEPTH_CHOICE")), QStringLiteral("24-bit"));
     setComboValue(m_dvDeviceCombo, m_config.value(QStringLiteral("DVRESCUE_INPUT_CHOICE"), QStringLiteral("auto")));
@@ -2467,7 +2480,7 @@ void MainWindow::syncConfigFromUi() {
     m_config.setValue(QStringLiteral("VIDEO_INPUT_CHOICE"), m_videoInputCombo->currentText());
     m_config.setValue(QStringLiteral("AUDIO_INPUT_CHOICE"), m_audioInputCombo->currentText());
     m_config.setValue(QStringLiteral("AUDIO_MAPPING_CHOICE"), m_audioMappingCombo->currentText());
-    m_config.setValue(QStringLiteral("STANDARD_CHOICE"), m_standardCombo->currentText());
+    m_config.setValue(QStringLiteral("STANDARD_CHOICE"), inputStandard());
     m_config.setValue(QStringLiteral("VIDEO_OUTPUT_CONNECTION_CHOICE"), m_videoOutputConnectionCombo->currentText());
     m_config.setValue(QStringLiteral("EMBED_LOGS_CHOICE"), m_embedLogsCombo->currentText());
     m_config.setValue(QStringLiteral("CONTAINER_CHOICE"), choiceValue(m_containerCombo));
@@ -2478,7 +2491,7 @@ void MainWindow::syncConfigFromUi() {
     m_config.setValue(QStringLiteral("PLAYBACKVIEW_CHOICE_PASS"), m_playbackPassCombo->currentText());
     m_config.setValue(QStringLiteral("VIDEO_BIT_DEPTH_CHOICE"), m_bitDepthCombo->currentText());
     m_config.setValue(QStringLiteral("ASPECT_RATIO_CHOICE"), m_aspectRatioCombo->currentText());
-    m_config.setValue(QStringLiteral("STANDARD_ENFORCE_CHOICE"), m_enforceStandardCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
+    m_config.setValue(QStringLiteral("STANDARD_ENFORCE_CHOICE"), standardIsAuto() ? QStringLiteral("false") : QStringLiteral("true"));
     m_config.setValue(QStringLiteral("ASPECT_ENFORCE_CHOICE"), m_enforceAspectCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
     m_config.setValue(QStringLiteral("DVRESCUE_INPUT_CHOICE"), m_dvDeviceCombo->currentText());
     m_config.setValue(QStringLiteral("DV_CONTAINER_CHOICE"), choiceValue(m_dvContainerCombo));
@@ -2587,8 +2600,9 @@ void MainWindow::populateDeckLinkCombo(const QVector<DeckLinkDeviceInfo>& device
     } else if (!devices.isEmpty()) {
         m_relayDeviceCombo->setCurrentIndex(0);
     }
-    rebuildConnectorCombos();
     m_outputModeCache.clear();   // a refresh may have found other hardware
+    m_inputModeCache.clear();
+    rebuildConnectorCombos();
     updateOutputStandards();
 }
 
@@ -2629,25 +2643,45 @@ void MainWindow::updateOutputStandards() {
 }
 
 void MainWindow::rebuildConnectorCombos() {
-    // populate the input/output connector selectors from the selected
-    // device's real hardware IO (BMDDeckLinkVideoInput/OutputConnections)
+    // the input, output and audio selectors offer what the selected card
+    // has (BMDDeckLinkVideoInput/VideoOutput/AudioInputConnections), and the
+    // Standard the modes it can capture. Without a card there is nothing to
+    // go by, so every choice the shell knows stays on offer.
     const QString selectedDevice = m_deckLinkCombo->currentData().toString();
     qint64 inputMask = 0;
     qint64 outputMask = 0;
+    qint64 audioMask = 0;
+    bool haveDevice = false;
     for (const auto& device : m_devices) {
         if (device.ffmpegName == selectedDevice) {
             inputMask = device.videoInputConnections;
             outputMask = device.videoOutputConnections;
+            audioMask = device.audioInputConnections;
+            haveDevice = true;
             break;
         }
     }
+    // a saved choice the card does not have is replaced by one it has
+    const auto offer = [this, &selectedDevice](QComboBox* combo, const QString& what, QStringList names,
+                                               const QStringList& all, const QString& saved) {
+        if (names.isEmpty()) {
+            names = all;
+        }
+        const QString current = combo->currentText().isEmpty() ? saved : combo->currentText();
+        {
+            const QSignalBlocker blocker(combo);
+            combo->clear();
+            combo->addItems(names);
+            const int index = combo->findText(current);
+            combo->setCurrentIndex(index >= 0 ? index : 0);
+        }
+        if (combo->currentText() != current && !current.isEmpty()) {
+            appendActivity(QStringLiteral("%1 \"%2\" is not on %3: using %4").arg(what, current, selectedDevice, combo->currentText()));
+        }
+    };
 
-    // input connectors the hardware has, in the shell's spelling (optical
-    // SDI is selected through the plain SDI input there)
-    const QString currentInput = m_videoInputCombo->currentText().isEmpty()
-        ? m_config.value(QStringLiteral("VIDEO_INPUT_CHOICE"))
-        : m_videoInputCombo->currentText();
-    m_videoInputCombo->clear();
+    // input connectors in the shell's spelling (optical SDI is selected
+    // through the plain SDI input there)
     QStringList inputNames;
     for (const QString& name : DeckLinkDiscovery::connectionNamesFromMask(inputMask)) {
         const QString shellName = name == QStringLiteral("Optical SDI") ? QStringLiteral("SDI") : name;
@@ -2655,12 +2689,31 @@ void MainWindow::rebuildConnectorCombos() {
             inputNames << shellName;
         }
     }
-    if (inputNames.isEmpty()) {
-        inputNames = VrecordOptions::videoInputs();
+    offer(m_videoInputCombo, QStringLiteral("Video Input"), inputNames, VrecordOptions::videoInputs(),
+          m_config.value(QStringLiteral("VIDEO_INPUT_CHOICE")));
+    offer(m_audioInputCombo, QStringLiteral("Audio Input"), DeckLinkDiscovery::audioInputNamesFromMask(audioMask),
+          VrecordOptions::audioInputs(), m_config.value(QStringLiteral("AUDIO_INPUT_CHOICE")));
+
+    // Standard: Auto, then the modes the card can capture
+    QStringList modes;
+    if (haveDevice) {
+        auto cached = m_inputModeCache.find(selectedDevice);
+        if (cached == m_inputModeCache.end()) {
+            cached = m_inputModeCache.insert(selectedDevice, DeckLinkDiscovery::inputModeCodes(selectedDevice));
+        }
+        modes = cached.value();
     }
-    m_videoInputCombo->addItems(inputNames);
-    const int inputIndex = m_videoInputCombo->findText(currentInput);
-    m_videoInputCombo->setCurrentIndex(inputIndex >= 0 ? inputIndex : 0);
+    QStringList standards;
+    for (const QString& standard : VrecordOptions::standards()) {
+        const VideoMode mode = VideoModes::forStandard(standard);
+        if (modes.isEmpty() || !mode.isValid() || modes.contains(mode.formatCode)) {
+            standards << standard;
+        }
+    }
+    offer(m_standardCombo, QStringLiteral("Standard"), QStringList{QStringLiteral("Auto")} + standards,
+          QStringList{QStringLiteral("Auto")} + VrecordOptions::standards(), QStringLiteral("Auto"));
+    updateStandardState();
+    updateDerivedState();   // the combos were filled with their signals blocked
 
     // output connectors: Auto always allowed, hardware list otherwise
     const QString currentOutput = m_videoOutputConnectionCombo->count() > 0 && !m_populating
@@ -2849,25 +2902,44 @@ void MainWindow::followInputMode(const QString& formatCode) {
     if (match.isEmpty()) {
         return;
     }
-    if (m_enforceStandardCheck->isChecked()) {
+    if (!standardIsAuto()) {
         // keep the chosen Standard; say once per input change that they differ
-        if (match != m_standardCombo->currentText() && match != m_enforcedInputNotice) {
+        if (match != inputStandard() && match != m_enforcedInputNotice) {
             m_enforcedInputNotice = match;
-            appendActivity(QStringLiteral("Input is %1, but the Standard is enforced as %2 (untick \"Enforce manual selection\" to follow the input)")
-                               .arg(match, m_standardCombo->currentText()));
-            statusBar()->showMessage(QStringLiteral("Input is %1 - Standard enforced as %2").arg(match, m_standardCombo->currentText()), 8000);
+            appendActivity(QStringLiteral("Input is %1, but the Standard is set by hand to %2 (choose Auto to follow the input)")
+                               .arg(match, inputStandard()));
+            statusBar()->showMessage(QStringLiteral("Input is %1 - Standard set by hand to %2").arg(match, inputStandard()), 8000);
         }
         return;
     }
     m_enforcedInputNotice.clear();
-    if (match == m_standardCombo->currentText()) {
+    if (match == m_autoStandard) {
         return;
     }
-    const QString previous = m_standardCombo->currentText();
-    m_standardCombo->setCurrentText(match);
+    const QString previous = m_autoStandard;
+    m_autoStandard = match;
+    updateStandardState();
     updateDerivedState();
-    appendActivity(QStringLiteral("Standard set to %1 to match the input (was %2)").arg(match, previous));
+    appendActivity(QStringLiteral("Standard (Auto) now %1 to match the input (was %2)").arg(match, previous));
     statusBar()->showMessage(QStringLiteral("Standard follows the input: %1").arg(match), 6000);
+}
+
+bool MainWindow::standardIsAuto() const {
+    return m_standardCombo->currentText().isEmpty() || m_standardCombo->currentText() == QStringLiteral("Auto");
+}
+
+QString MainWindow::inputStandard() const {
+    return standardIsAuto() ? m_autoStandard : m_standardCombo->currentText();
+}
+
+void MainWindow::updateStandardState() {
+    if (!m_standardStateLabel) {
+        return;
+    }
+    const bool session = m_backend.isShellRunning();
+    m_standardStateLabel->setText(!standardIsAuto() ? QStringLiteral("Set by hand - the input is not followed")
+                                  : session         ? QStringLiteral("Auto - held at %1 for this session").arg(m_autoStandard)
+                                                    : QStringLiteral("Auto - following the input: %1").arg(m_autoStandard));
 }
 
 namespace {
@@ -2950,7 +3022,7 @@ void MainWindow::onUvcFieldOrder(const QString& order, const QString& detail) {
 // WSS on a PAL input (BackendController::readWss): follow it unless enforced
 void MainWindow::onInputAspectDetected(const QString& aspect, const QString& detail) {
     if (m_backend.isShellRunning() || aspect == m_aspectRatioCombo->currentText()
-        || VrecordOptions::isHdStandard(m_standardCombo->currentText())) {
+        || VrecordOptions::isHdStandard(inputStandard())) {
         return;
     }
     if (m_enforceAspectCheck->isChecked()) {
@@ -2971,13 +3043,13 @@ void MainWindow::onInputAspectDetected(const QString& aspect, const QString& det
 }
 
 void MainWindow::autoAspectForStandard() {
-    if (m_enforceAspectCheck->isChecked() || !VrecordOptions::isHdStandard(m_standardCombo->currentText())
+    if (m_enforceAspectCheck->isChecked() || !VrecordOptions::isHdStandard(inputStandard())
         || m_aspectRatioCombo->currentText() == QStringLiteral("16/9")) {
         return;
     }
     const QString previous = m_aspectRatioCombo->currentText();
     setChoice(m_aspectRatioCombo, QStringLiteral("16/9"), previous);
-    appendActivity(QStringLiteral("Display aspect ratio set to 16/9 for %1 (was %2)").arg(m_standardCombo->currentText(), previous));
+    appendActivity(QStringLiteral("Display aspect ratio set to 16/9 for %1 (was %2)").arg(inputStandard(), previous));
 }
 
 void MainWindow::applyCodecConstraints() {
@@ -3786,6 +3858,67 @@ QStringList MainWindow::runSelfTest() {
             check(QStringLiteral("Command line parity: every GUI control has a CLI setting or action"), problems.isEmpty() && caught,
                   problems.isEmpty() ? (caught ? QString() : QStringLiteral("an unnamed control was not caught")) : problems.join(QStringLiteral("; ")));
         }
+        {
+            // the card's audio inputs in the shell's names, each with its ffmpeg name
+            const QStringList embedded = DeckLinkDiscovery::audioInputNamesFromMask(1);
+            const QStringList every = DeckLinkDiscovery::audioInputNamesFromMask(0x7f);
+            QSet<QString> ffmpegNames;
+            bool known = every.size() == 6;
+            for (const QString& name : every) {
+                known = known && VrecordOptions::audioInputs().contains(name);
+                ffmpegNames.insert(VrecordOptions::ffmpegAudioInput(name));
+            }
+            check(QStringLiteral("Card inputs: audio inputs come from the card, in the backend's names"),
+                  embedded == QStringList{QStringLiteral("SDI Embedded Audio")} && known && ffmpegNames.size() == 6,
+                  QStringLiteral("embedded-only card: %1; all: %2").arg(embedded.join(QStringLiteral(", ")), every.join(QStringLiteral(", "))));
+        }
+        {
+            // Standard: Auto follows the input and saves the standard it
+            // followed; a standard picked by hand stays
+            const int savedIndex = m_standardCombo->currentIndex();
+            const QString savedAuto = m_autoStandard;
+            m_standardCombo->setCurrentIndex(m_standardCombo->findText(QStringLiteral("Auto")));
+            followInputMode(QStringLiteral("pal"));
+            syncConfigFromUi();
+            const bool followed = m_config.value(QStringLiteral("STANDARD_CHOICE")) == QStringLiteral("PAL")
+                                  && m_config.value(QStringLiteral("STANDARD_ENFORCE_CHOICE")) == QStringLiteral("false");
+            m_standardCombo->setCurrentIndex(m_standardCombo->findText(QStringLiteral("NTSC")));
+            followInputMode(QStringLiteral("pal"));
+            syncConfigFromUi();
+            const bool held = m_config.value(QStringLiteral("STANDARD_CHOICE")) == QStringLiteral("NTSC")
+                              && m_config.value(QStringLiteral("STANDARD_ENFORCE_CHOICE")) == QStringLiteral("true");
+            m_autoStandard = savedAuto;
+            m_enforcedInputNotice.clear();
+            m_standardCombo->setCurrentIndex(savedIndex);
+            updateStandardState();
+            syncConfigFromUi();
+            check(QStringLiteral("Standard: Auto follows the input, a standard picked by hand stays"), followed && held,
+                  QStringLiteral("Auto followed PAL: %1; NTSC by hand kept: %2").arg(followed ? QStringLiteral("yes") : QStringLiteral("no"),
+                                                                                    held ? QStringLiteral("yes") : QStringLiteral("no")));
+        }
+        {
+            // a failed session is reported by its cause, not by the shell's closing lines
+            const QString logPath = QDir(QDir::tempPath()).filePath(QStringLiteral("VrecordQt6-selftest-session.log"));
+            QFile log(logPath);
+            QString failure;
+            if (log.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                log.write("tput: No value for $TERM and no -T specified\n"
+                          "Close the playback window to stop recording.\n"
+                          "[in#0 @ 0x55a0a1faa2c0] Device does not support selected audio input.\n"
+                          "[in#0 @ 0x55a0a1faa2c0] Could not set input configuration\n"
+                          "Error opening input file DeckLink SDI 4K.\n"
+                          " 2026-12-04T00:57:00 - vrecord exited a form in an unexpected way (P1_ERR=251), please report this error\n"
+                          " 2026-12-04T00:57:00 - Error details: /usr/lib/vrecord/bin/ffmpeg-ma\n");
+                log.close();
+                failure = BackendController::sessionFailure(logPath);
+                QFile::remove(logPath);
+            }
+            check(QStringLiteral("Session errors: the cause is shown, not the shell's closing lines"),
+                  failure.startsWith(QStringLiteral("The capture card does not have the chosen Audio Input"))
+                      && failure.contains(QStringLiteral("Device does not support selected audio input."))
+                      && !failure.contains(QStringLiteral("tput")) && !failure.contains(QStringLiteral("Error details")),
+                  failure);
+        }
         check(QStringLiteral("Codec options: only what the container can hold (FLAC / AAC / Uncompressed / ProRes / HuffYUV)"),
               codecsLimited, codecMisses.join(QStringLiteral("; ")));
         setChoice(m_containerCombo, QStringLiteral("Matroska"), QStringLiteral("Matroska"));
@@ -4146,7 +4279,7 @@ void MainWindow::updateDerivedState() {
     m_outputInfoText->setPlainText(QStringLiteral("Test signal: %1\nOutput device: %2\nStandard: %3\nPattern: %4\nAudio: %5\nConnector: %6")
                                        .arg(m_testSignalOutputCheck->isChecked() ? QStringLiteral("enabled") : QStringLiteral("disabled"),
                                             m_videoOutputDeviceCombo->currentText().isEmpty() ? QStringLiteral("(none)") : m_videoOutputDeviceCombo->currentText(),
-                                            m_standardCombo->currentText().isEmpty() ? QStringLiteral("(none)") : m_standardCombo->currentText(),
+                                            inputStandard().isEmpty() ? QStringLiteral("(none)") : inputStandard(),
                                             m_testPatternCombo->currentText(),
                                             m_testAudioCombo->currentText(),
                                             m_videoOutputConnectionCombo->currentText()));

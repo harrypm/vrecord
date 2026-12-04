@@ -90,7 +90,13 @@ _get_iso8601(){
 }
 
 _report(){
-    if [[ "${COLOR_SAFE}" == 'true' ]] ; then
+    # colours only on a terminal: run from the Qt frontend the output goes to
+    # a log file, and tput has no terminal to ask (it would fill the log with
+    # "No value for $TERM" instead)
+    if [[ ! -t 1 || -z "${TERM}" || "${TERM}" = "dumb" ]] ; then
+        local RED="" BG_RED="" GREEN="" BLUE="" NC=""
+        [[ "${COLOR_SAFE}" == 'true' ]] && export AV_LOG_FORCE_NOCOLOR=1
+    elif [[ "${COLOR_SAFE}" == 'true' ]] ; then
         export AV_LOG_FORCE_NOCOLOR=1
         local RED="$(tput bold)$(tput smso)"    # Bold text and inverted background - For Warnings
         local BG_RED="$(tput setab 1)"          # Background Red - For STRONG Warnings
@@ -133,8 +139,8 @@ _report_unexpected_error(){
     shift
     ERROR_DETAIL=("${@}")
     _report -d -wt "vrecord exited a form in an unexpected way (${ERROR_VAR_NAME}=${ERROR_VAR_VALUE}), please report this error to https://github.com/amiaopensource/vrecord/issues"
-    if [[ -n "${ERROR_DETAIL[@]}" ]] ; then
-        _report -d -wt "Error details: ${ERROR_DETAIL[@]}"
+    if [[ -n "${ERROR_DETAIL[*]}" ]] ; then
+        _report -d -wt "Error details: ${ERROR_DETAIL[*]}"
     fi
     if [[ -f "${INGESTLOG}" ]] ; then
         _writeingestlog "vrecord command Error" "invalid ${ERROR_VAR_NAME} value of ${ERROR_VAR_VALUE}"
@@ -3102,6 +3108,9 @@ _lookup_choice(){
         "Analog")                  AUDIO_INPUT="analog" ;;
         "SDI Embedded Audio")      AUDIO_INPUT="embedded" ;;
         "Digital Audio (AES/EBU)") AUDIO_INPUT="aes_ebu" ;;
+        "Analog (XLR)")            AUDIO_INPUT="analog_xlr" ;;
+        "Analog (RCA)")            AUDIO_INPUT="analog_rca" ;;
+        "Microphone")              AUDIO_INPUT="microphone" ;;
 
         # container
         "QuickTime")
@@ -4818,7 +4827,7 @@ fi
 VIDEO_INPUT_OPTIONS=("SDI" "HDMI" "Composite" "Component" "S-Video")
 TEST_SIGNAL_PATTERN_OPTIONS=("SMPTE SD Bars (75%)" "SMPTE SD Bars (100%)" "EBU Bars (75%)" "EBU Bars (100%)" "SMPTE RP 219 \"HDTV\" Bars (75%)" "SMPTE RP 219 \"UHDTV\" Bars (75%, BT.2020)" "BT.2111 HDR Bars (HLG 1080p)" "BT.2111 HDR Bars (PQ 1080p)" "BT.2111 HDR Bars (HLG 2160p)" "BT.2111 HDR Bars (PQ 2160p)" "FFmpeg Bars" "Test Pattern" "RGB Bars" "YUV Bars")
 TEST_SIGNAL_AUDIO_OPTIONS=("1 kHz Tone" "Stereo 1k/440" "Silence")
-AUDIO_INPUT_OPTIONS=("Analog" "SDI Embedded Audio" "Digital Audio (AES/EBU)")
+AUDIO_INPUT_OPTIONS=("Analog" "SDI Embedded Audio" "Digital Audio (AES/EBU)" "Analog (XLR)" "Analog (RCA)" "Microphone")
 CONTAINER_OPTIONS=("QuickTime" "Matroska" "AVI" "MXF" "MP4")
 DV_CONTAINER_OPTIONS=("DV" "Matroska" "QuickTime")
 VIDEO_CODEC_OPTIONS=("Uncompressed Video" "FFV1 version 3" "JPEG2000" "ProRes" "ProRes (HQ)" "h264" "HuffYUV")

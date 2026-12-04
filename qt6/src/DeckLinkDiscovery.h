@@ -16,6 +16,7 @@ struct DeckLinkDeviceInfo {
     qint64 persistentId = 0;
     qint64 videoInputConnections = 0;
     qint64 videoOutputConnections = 0;
+    qint64 audioInputConnections = 0;   // BMDAudioConnection bit field
     bool supportsInputFormatDetection = false;
     bool supportsFullDuplex = false;   // capture and playout at the same time
 };
@@ -24,6 +25,8 @@ class DeckLinkDiscovery {
 public:
     static QVector<DeckLinkDeviceInfo> enumerateDevices(QString* errorMessage = nullptr);
     static QStringList connectionNamesFromMask(qint64 mask);
+    // audio inputs the card has, in the shell's AUDIO_INPUT_OPTIONS spelling
+    static QStringList audioInputNamesFromMask(qint64 mask);
     // deviceName: the ffmpeg/display name stored in the config (model names
     // from older configs still match)
     static bool applyOutputConnection(const QString& deviceName, const QString& connectionName, QString* errorMessage = nullptr);
@@ -31,6 +34,8 @@ public:
     // display modes the device can play out, as ffmpeg format codes
     // ('ntsc', 'Hp50', '4k30', ...)
     static QStringList outputModeCodes(const QString& deviceName, QString* errorMessage = nullptr);
+    // display modes the device can capture, as ffmpeg format codes
+    static QStringList inputModeCodes(const QString& deviceName, QString* errorMessage = nullptr);
     // allowStale: return the detected mode without requiring the lock flag.
     // The Intensity Pro 4K reports 'locked: NO' even mid-capture while the
     // detected mode is live; idle, the driver keeps the last detected mode.

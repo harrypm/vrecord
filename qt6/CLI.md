@@ -48,7 +48,7 @@ The exit code is 0 when every step passed and 1 otherwise. Options are parsed be
 | `set KEY=VALUE...` | the controls | Refused exactly where the GUI refuses. |
 | `save` | Save Settings | |
 | `summary` | Summary and Validation panels | Fails when validation reports an error. |
-| `devices` | Refresh Devices | DeckLink devices. |
+| `devices` | Refresh Devices | DeckLink devices, with what each card has: video inputs and outputs, audio inputs, the modes it can capture and the signal on its input. The GUI offers exactly these. |
 | `uvc-devices` | UVC tab refresh | Devices and the chosen device's modes. |
 | `uvc-controls [NAME=VALUE...]` | UVC device controls | List, or set by name (`brightness=140`, `input=Composite`, `standard=NTSC-M`). |
 | `uvc-reset` | Defaults | |
@@ -73,6 +73,10 @@ The exit code is 0 when every step passed and 1 otherwise. Options are parsed be
 | `parity` | | GUI controls without a command-line name. |
 
 Settings outside the backend's config file have their own names: `UVC_FOLLOW_SIGNAL`, `DECK_CONTROL`, `UPDATE_MODE`. `DURATION` takes `H:M:S` or seconds.
+
+`STANDARD_CHOICE` takes `Auto` or a standard. With `Auto` the Standard follows the mode the card locks on its input, and is held from the moment a session starts until it ends. A standard given by name is captured as it is. `summary` shows the standard in use.
+
+`VIDEO_INPUT_CHOICE`, `AUDIO_INPUT_CHOICE`, `VIDEO_OUTPUT_CONNECTION_CHOICE` and the standards offer only what the selected card has. A saved choice the card does not have is replaced by one it has, and the activity log says so. Without a card, every choice the backend knows is offered.
 
 ## What a recording is checked for
 

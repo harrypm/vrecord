@@ -36,6 +36,9 @@ public:
     // session (the command line's --test-signal passes -s: the shell's
     // built-in test signal instead of a capture device)
     static void setSessionArguments(const QStringList& arguments);
+    // why a session failed, read from its log: a plain reason where the
+    // failure is a known one, then the tools' own error lines
+    static QString sessionFailure(const QString& logPath);
     static bool testMode();
     static QStringList capturedCommands();
     static void clearCaptured();
