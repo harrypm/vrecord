@@ -69,6 +69,7 @@ VrecordConfig VrecordConfig::load(const QString& scriptName, const QString& expl
         cfg.values.insert(QStringLiteral("MONITOR_AUDIO_CHOICE"), QStringLiteral("Yes"));
         cfg.values.insert(QStringLiteral("CONTAINER_CHOICE"), QStringLiteral("Matroska"));
         cfg.values.insert(QStringLiteral("VIDEO_CODEC_CHOICE"), QStringLiteral("FFV1 version 3"));
+        cfg.values.insert(QStringLiteral("FFV1_SLICES_CHOICE"), QStringLiteral("Auto"));
         cfg.values.insert(QStringLiteral("AUDIO_CODEC_CHOICE"), QStringLiteral("24-bit PCM"));
         cfg.values.insert(QStringLiteral("STANDARD_CHOICE"), QStringLiteral("NTSC"));
         cfg.values.insert(QStringLiteral("VIDEO_BIT_DEPTH_CHOICE"), QStringLiteral("10 bit"));
@@ -246,6 +247,10 @@ QStringList VrecordConfig::validate() const {
 
 QString VrecordConfig::summary() const {
     const QString deviceInput = value(QStringLiteral("DEVICE_INPUT_CHOICE"), QStringLiteral("0"));
+    // FFV1's slice count beside the codec ("Auto" = by picture size)
+    const QString slicesNote = value(QStringLiteral("VIDEO_CODEC_CHOICE")) == QStringLiteral("FFV1 version 3")
+                                   ? QStringLiteral(", %1 slices").arg(value(QStringLiteral("FFV1_SLICES_CHOICE"), QStringLiteral("Auto")))
+                                   : QString();
     QStringList lines;
     if (deviceInput == QStringLiteral("0")) {
         lines << QStringLiteral("Device Input: DeckLink");
@@ -253,7 +258,7 @@ QString VrecordConfig::summary() const {
         lines << QStringLiteral("Video Input: %1").arg(value(QStringLiteral("VIDEO_INPUT_CHOICE")));
         lines << QStringLiteral("Audio Input: %1").arg(value(QStringLiteral("AUDIO_INPUT_CHOICE")));
         lines << QStringLiteral("Container: %1").arg(value(QStringLiteral("CONTAINER_CHOICE")));
-        lines << QStringLiteral("Video Codec: %1").arg(value(QStringLiteral("VIDEO_CODEC_CHOICE")));
+        lines << QStringLiteral("Video Codec: %1%2").arg(value(QStringLiteral("VIDEO_CODEC_CHOICE")), slicesNote);
         lines << QStringLiteral("Audio Codec: %1").arg(value(QStringLiteral("AUDIO_CODEC_CHOICE")));
         lines << QStringLiteral("Standard: %1%2").arg(value(QStringLiteral("STANDARD_CHOICE")),
                                                       value(QStringLiteral("STANDARD_ENFORCE_CHOICE")) == QStringLiteral("true")
@@ -272,7 +277,7 @@ QString VrecordConfig::summary() const {
         lines << QStringLiteral("Container: %1").arg(value(QStringLiteral("CONTAINER_CHOICE")));
         lines << QStringLiteral("Video Codec: %1").arg(value(QStringLiteral("UVC_RECORD_CHOICE")) == QStringLiteral("Stream copy")
                                                            ? QStringLiteral("device stream (copied)")
-                                                           : value(QStringLiteral("VIDEO_CODEC_CHOICE")));
+                                                           : value(QStringLiteral("VIDEO_CODEC_CHOICE")) + slicesNote);
         lines << QStringLiteral("Audio Codec: %1").arg(value(QStringLiteral("AUDIO_CODEC_CHOICE")));
     } else if (deviceInput == QStringLiteral("1")) {
         lines << QStringLiteral("Device Input: DV");

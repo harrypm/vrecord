@@ -51,6 +51,18 @@ inline QStringList videoCodecs() {
             QStringLiteral("ProRes"), QStringLiteral("ProRes (HQ)"), QStringLiteral("h264"), QStringLiteral("HuffYUV")};
 }
 
+// FFV1 slices (FFV1_SLICES_CHOICE): Auto = by picture size (24 SD, 64
+// 720-line, 128 1080-line, 512 UHD). Each slice is coded on its own, so the
+// count sets how many threads one frame can be spread over - when encoding,
+// and when decoding the file later. FFmpeg 8 / 9 take every count here at
+// SD, 720, 1080 and UHD sizes.
+inline QStringList ffv1Slices() {
+    return {QStringLiteral("Auto"), QStringLiteral("4"),   QStringLiteral("6"),   QStringLiteral("9"),
+            QStringLiteral("12"),   QStringLiteral("16"),  QStringLiteral("24"),  QStringLiteral("30"),
+            QStringLiteral("36"),   QStringLiteral("64"),  QStringLiteral("128"), QStringLiteral("256"),
+            QStringLiteral("512")};
+}
+
 inline QStringList audioCodecs() {
     return {QStringLiteral("24-bit PCM"), QStringLiteral("24-bit FLAC"), QStringLiteral("AAC"), QStringLiteral("Opus")};
 }

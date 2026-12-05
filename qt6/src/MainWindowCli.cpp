@@ -233,6 +233,7 @@ QList<MainWindow::CliSetting> MainWindow::cliSettings() const {
         {QStringLiteral("EMBED_LOGS_CHOICE"), m_embedLogsCombo},
         {QStringLiteral("CONTAINER_CHOICE"), m_containerCombo},
         {QStringLiteral("VIDEO_CODEC_CHOICE"), m_videoCodecCombo},
+        {QStringLiteral("FFV1_SLICES_CHOICE"), m_ffv1SlicesCombo},
         {QStringLiteral("AUDIO_CODEC_CHOICE"), m_audioCodecCombo},
         {QStringLiteral("AUDIO_BIT_DEPTH_CHOICE"), m_audioBitDepthCombo},
         {QStringLiteral("PLAYBACKVIEW_CHOICE"), m_playbackViewCombo},

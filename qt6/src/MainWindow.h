@@ -200,6 +200,7 @@ private:
     QString m_autoStandard;                        // Standard "Auto": the standard the input last locked
     QCheckBox* m_enforceAspectCheck = nullptr;     // ASPECT_ENFORCE_CHOICE
     QComboBox* m_audioBitDepthCombo = nullptr;     // AUDIO_BIT_DEPTH_CHOICE (Decklink)
+    QComboBox* m_ffv1SlicesCombo = nullptr;        // FFV1_SLICES_CHOICE (Decklink / UVC, FFV1 only)
     QComboBox* m_audioModeBitDepthCombo = nullptr; // the same choice on the Audio tab
     QString m_enforcedInputNotice;                 // input mode last reported as overridden
     QComboBox* m_dvDeviceCombo = nullptr;

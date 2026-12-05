@@ -1020,6 +1020,11 @@ void MainWindow::buildUi() {
     m_audioCodecCombo = makeCombo(VrecordOptions::audioCodecs());
     labelAudioCodecItems(m_audioCodecCombo);
     m_videoCodecCombo->setToolTip(QStringLiteral("MP4 cannot hold Uncompressed, ProRes or HuffYUV video; MXF cannot hold Uncompressed or HuffYUV."));
+    m_ffv1SlicesCombo = makeCombo(VrecordOptions::ffv1Slices());
+    m_ffv1SlicesCombo->setToolTip(QStringLiteral("FFV1 slices per frame. Each slice is coded on its own, so the count sets how many\n"
+                                                 "CPU threads one frame can be spread over, when recording and when decoding later.\n"
+                                                 "Fewer slices: fewer threads and a little smaller files. More: more threads.\n"
+                                                 "Auto: by picture size - 24 SD, 64 720-line, 128 1080-line, 512 UHD."));
     m_audioCodecCombo->setToolTip(QStringLiteral("Opus can only be recorded to MKV or MP4. FLAC cannot go in MOV or MXF, AAC not in MXF."));
     m_audioBitDepthCombo = makeCombo(VrecordOptions::audioBitDepths());
     m_audioBitDepthCombo->setToolTip(QStringLiteral("Bit depth of PCM and FLAC audio (AAC and Opus are lossy and have none)"));
@@ -1076,10 +1081,12 @@ void MainWindow::buildUi() {
     deckOutputLayout->addWidget(m_containerCombo, 1, 1);
     deckOutputLayout->addWidget(new QLabel(QStringLiteral("Select Video Codec"), deckOutputBox), 0, 2);
     deckOutputLayout->addWidget(m_videoCodecCombo, 1, 2);
-    deckOutputLayout->addWidget(new QLabel(QStringLiteral("Select Audio Codec"), deckOutputBox), 0, 3);
-    deckOutputLayout->addWidget(m_audioCodecCombo, 1, 3);
-    deckOutputLayout->addWidget(new QLabel(QStringLiteral("Audio Bit Depth"), deckOutputBox), 0, 4);
-    deckOutputLayout->addWidget(m_audioBitDepthCombo, 1, 4);
+    deckOutputLayout->addWidget(new QLabel(QStringLiteral("FFV1 Slices"), deckOutputBox), 0, 3);
+    deckOutputLayout->addWidget(m_ffv1SlicesCombo, 1, 3);
+    deckOutputLayout->addWidget(new QLabel(QStringLiteral("Select Audio Codec"), deckOutputBox), 0, 4);
+    deckOutputLayout->addWidget(m_audioCodecCombo, 1, 4);
+    deckOutputLayout->addWidget(new QLabel(QStringLiteral("Audio Bit Depth"), deckOutputBox), 0, 5);
+    deckOutputLayout->addWidget(m_audioBitDepthCombo, 1, 5);
 
     auto* deckLowerRow = new QHBoxLayout();
     auto* playbackBox = new QGroupBox(QStringLiteral("Playback options"), deckTab);
@@ -2044,7 +2051,7 @@ void MainWindow::buildUi() {
                         m_waveformScaleCombo, m_signalViewCombo, m_signalIntCombo, m_monitorAudioCombo, m_ntsc43SarCombo,
                         m_ntsc169SarCombo, m_pal43SarCombo, m_pal169SarCombo, m_themeCombo, m_videoOutputDeviceCombo, m_relayDeviceCombo,
                         m_testPatternCombo, m_testAudioCombo, m_videoOutputConnectionCombo, m_ffplayAspectCombo,
-                        m_audioBitDepthCombo, m_captureChannelsCombo}) {
+                        m_audioBitDepthCombo, m_captureChannelsCombo, m_ffv1SlicesCombo}) {
         connect(combo, &QComboBox::currentTextChanged, this, updateSlots);
     }
     for (auto* check : {m_enableSuffixCheck, m_mp4Check, m_frameMd5Check, m_timecodeVttCheck, m_qcToolsCheck,
@@ -2403,6 +2410,7 @@ void MainWindow::populateFromConfig() {
     setChoice(m_embedLogsCombo, m_config.value(QStringLiteral("EMBED_LOGS_CHOICE")), QStringLiteral("Yes"));
     setChoice(m_containerCombo, m_config.value(QStringLiteral("CONTAINER_CHOICE")), QStringLiteral("Matroska"));
     setChoice(m_videoCodecCombo, m_config.value(QStringLiteral("VIDEO_CODEC_CHOICE")), QStringLiteral("FFV1 version 3"));
+    setChoice(m_ffv1SlicesCombo, m_config.value(QStringLiteral("FFV1_SLICES_CHOICE")), QStringLiteral("Auto"));
     setChoice(m_audioCodecCombo, m_config.value(QStringLiteral("AUDIO_CODEC_CHOICE")), QStringLiteral("24-bit PCM"));
     setChoice(m_playbackViewCombo, m_config.value(QStringLiteral("PLAYBACKVIEW_CHOICE")), QStringLiteral("Visual"));
     setChoice(m_playbackPassCombo, m_config.value(QStringLiteral("PLAYBACKVIEW_CHOICE_PASS")), QStringLiteral("Visual"));
@@ -2512,6 +2520,7 @@ void MainWindow::syncConfigFromUi() {
     m_config.setValue(QStringLiteral("EMBED_LOGS_CHOICE"), m_embedLogsCombo->currentText());
     m_config.setValue(QStringLiteral("CONTAINER_CHOICE"), choiceValue(m_containerCombo));
     m_config.setValue(QStringLiteral("VIDEO_CODEC_CHOICE"), m_videoCodecCombo->currentText());
+    m_config.setValue(QStringLiteral("FFV1_SLICES_CHOICE"), m_ffv1SlicesCombo->currentText());
     m_config.setValue(QStringLiteral("AUDIO_CODEC_CHOICE"), choiceValue(m_audioCodecCombo));
     m_config.setValue(QStringLiteral("AUDIO_BIT_DEPTH_CHOICE"), m_audioBitDepthCombo->currentText());
     m_config.setValue(QStringLiteral("PLAYBACKVIEW_CHOICE"), m_playbackViewCombo->currentText());
@@ -3101,6 +3110,7 @@ void MainWindow::applyCodecConstraints() {
                            .arg(previous, m_containerCombo->currentText(), m_audioCodecCombo->currentText()));
     }
     m_audioBitDepthCombo->setEnabled(VrecordOptions::audioCodecHasBitDepth(choiceValue(m_audioCodecCombo)));
+    m_ffv1SlicesCombo->setEnabled(m_videoCodecCombo->currentText() == QStringLiteral("FFV1 version 3"));
     m_audioModeBitDepthCombo->setEnabled(VrecordOptions::audioCodecHasBitDepth(choiceValue(m_audioModeCodecCombo)));
 
     // 2 capture channels: no mapping that reads channels 3 / 4
@@ -3997,6 +4007,7 @@ QStringList MainWindow::runSelfTest() {
             {QStringLiteral("PLAYBACKVIEW_CHOICE"), VrecordOptions::playbackViews()},
             {QStringLiteral("CONTAINER_CHOICE"), VrecordOptions::containers()},
             {QStringLiteral("VIDEO_CODEC_CHOICE"), VrecordOptions::videoCodecs()},
+            {QStringLiteral("FFV1_SLICES_CHOICE"), VrecordOptions::ffv1Slices()},
             {QStringLiteral("AUDIO_CODEC_CHOICE"), VrecordOptions::audioCodecs()},
             {QStringLiteral("AUDIO_BIT_DEPTH_CHOICE"), VrecordOptions::audioBitDepths()},
             {QStringLiteral("EMBED_LOGS_CHOICE"), VrecordOptions::embedLogs()},
