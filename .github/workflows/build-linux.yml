@@ -228,6 +228,7 @@ jobs:
             "$APP" --cli --test-signal --clean --report e2e-report.json --set ID=ci \
             --set MP4_CHOICE=true --set FRAMEMD5_CHOICE=true \
             record 3 \; passthrough 2 \; audio-check 2 \; parity \
+            \; set DEVICE_INPUT_CHOICE=2 AUDIO_MODE_CODEC_CHOICE="24-bit FLAC" \; record 3 \
             || { echo "::error::AppImage: command-line end-to-end test failed"; cat e2e-report.json; exit 1; }
 
       # two artifacts, so the .deb and the portable AppImage download separately

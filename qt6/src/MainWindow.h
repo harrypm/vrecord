@@ -68,6 +68,8 @@ private slots:
     // UVC tab: the system's capture devices, and the chosen device's modes
     void refreshUvcDevices();
     void refreshUvcModes();
+    // Audio tab: the system's audio capture devices (+ the DeckLink card)
+    void refreshAudioDevices();
     void updateUvcModeChoices();
     void saveConfig();
     void startRecord();
@@ -205,7 +207,8 @@ private:
     QString m_enforcedInputNotice;                 // input mode last reported as overridden
     QComboBox* m_dvDeviceCombo = nullptr;
     QComboBox* m_dvContainerCombo = nullptr;
-    QComboBox* m_audioDeviceCombo = nullptr;
+    QComboBox* m_audioDeviceCombo = nullptr;     // text: name, data: AUDIO_DEV_CHOICE (what the script opens)
+    bool m_audioListed = false;                  // audio devices enumerated once
     QComboBox* m_audioModeCodecCombo = nullptr;
     QComboBox* m_audioChannelsCombo = nullptr;
     QComboBox* m_audioSampleRateCombo = nullptr;

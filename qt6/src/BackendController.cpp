@@ -615,6 +615,13 @@ bool BackendController::startRecord(const VrecordConfig& config, QString* errorM
         }
         return false;
     }
+    if (!testSignal && config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("2")
+        && config.value(QStringLiteral("AUDIO_DEV_CHOICE")).trimmed().isEmpty()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Select an audio device on the Audio tab first.");
+        }
+        return false;
+    }
     if (!testSignal && config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("3")
         && config.value(QStringLiteral("UVC_VIDEO_DEVICE")).trimmed().isEmpty()) {
         if (errorMessage) {
@@ -716,7 +723,11 @@ bool BackendController::startShellSession(const QString& mode, const QStringList
     // ffplay monitor off: the session's monitor stream comes to the input pane
     // (frames over a named pipe, levels through a small file) instead of an
     // ffplay window
+    // (not headless - the command line, CI: the shell then drains its monitor
+    // stream itself and never opens the pipe, so closing an unused feed at
+    // Stop counted as the player closing and Stop waited 20 s for nothing)
     const bool qtMonitor = mode != QStringLiteral("audio check")
+                           && qEnvironmentVariable("VRECORD_HEADLESS") != QLatin1String("1")
                            && config.value(QStringLiteral("FFPLAY_MONITOR_CHOICE"), QStringLiteral("true")) == QStringLiteral("false")
                            && (config.value(QStringLiteral("DEVICE_INPUT_CHOICE"), QStringLiteral("0")) == QStringLiteral("0")
                                || config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("3"));

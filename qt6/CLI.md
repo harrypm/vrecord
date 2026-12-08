@@ -50,9 +50,10 @@ The exit code is 0 when every step passed and 1 otherwise. Options are parsed be
 | `summary` | Summary and Validation panels | Fails when validation reports an error. |
 | `devices` | Refresh Devices | DeckLink devices, with what each card has: video inputs and outputs, audio inputs, the modes it can capture, and the card's own input status (signal locked, detected mode, what is using it). The GUI offers exactly these inputs and modes. |
 | `uvc-devices` | UVC tab refresh | Devices and the chosen device's modes. |
+| `audio-devices` | Audio tab refresh | The audio-only input's devices (DirectShow, AVFoundation or ALSA), plus `Blackmagic`, the DeckLink card's own audio. |
 | `uvc-controls [NAME=VALUE...]` | UVC device controls | List, or set by name (`brightness=140`, `input=Composite`, `standard=NTSC-M`). |
 | `uvc-reset` | Defaults | |
-| `record [SECONDS]` | Record | Records for SECONDS (or the configured recording time), then checks the result. |
+| `record [SECONDS]` | Record | Records for SECONDS (or the configured recording time), then checks the result. With Input Mode Audio it checks a WAV / FLAC with no video, the codec and bit depth, sample rate and channels. |
 | `passthrough SECONDS` | Passthrough | Stopped after SECONDS, as closing its window does. |
 | `audio-check SECONDS` | Audio Check | Same. |
 | `preview SECONDS` | Start Preview | Fails when no frame arrives, or when the DeckLink card reports no signal on its input (the GUI shows NO INPUT SIGNAL over the pane). |

@@ -146,6 +146,8 @@ struct ProbeResult {
     double duration = 0;
     QStringList videoCodecs;
     QStringList audioCodecs;
+    int sampleRate = 0;   // the first audio stream's
+    int channels = 0;
 };
 
 ProbeResult probe(const QString& ffprobe, const QString& file) {
@@ -170,6 +172,10 @@ ProbeResult probe(const QString& ffprobe, const QString& file) {
         if (type == QLatin1String("video") && !stream.value(QStringLiteral("disposition")).toObject().value(QStringLiteral("attached_pic")).toInt()) {
             result.videoCodecs << codec;
         } else if (type == QLatin1String("audio")) {
+            if (result.audioCodecs.isEmpty()) {
+                result.sampleRate = stream.value(QStringLiteral("sample_rate")).toString().toInt();
+                result.channels = stream.value(QStringLiteral("channels")).toInt();
+            }
             result.audioCodecs << codec;
         }
     }
@@ -362,6 +368,9 @@ bool MainWindow::cliApply(const QString& key, const QString& value, QString* err
         return fail(QStringLiteral("unknown setting %1 (\"settings\" lists them)").arg(key));
     }
     const CliSetting setting = *found;
+    if (key == QLatin1String("AUDIO_DEV_CHOICE") && !m_audioListed) {
+        refreshAudioDevices();   // as opening the Audio tab does
+    }
     const int activityBefore = m_activityText ? m_activityText->blockCount() : 0;
     QString expected = value;
 
@@ -477,6 +486,7 @@ const CommandHelp kCommands[] = {
     {"summary", "summary", "the Summary and Validation panels"},
     {"devices", "devices", "Refresh Devices: the DeckLink devices"},
     {"uvc-devices", "uvc-devices", "the UVC capture devices and the chosen one's modes"},
+    {"audio-devices", "audio-devices", "the Audio tab's devices (audio-only input)"},
     {"uvc-controls", "uvc-controls [NAME=VALUE...]", "the UVC device's controls: list, or set by name"},
     {"uvc-reset", "uvc-reset", "UVC device controls to their defaults"},
     {"record", "record [SECONDS]", "Record (SECONDS: the recording time), then verify the file"},
@@ -669,19 +679,59 @@ int MainWindow::cliSession(const QString& action, double seconds, QJsonObject* s
 
     if (action == QLatin1String("record") && running) {
         const QFileInfo file(output);
+        const bool audioOnly = before.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QLatin1String("2");
         checks.add(QStringLiteral("recording written"), file.exists() && file.size() > 0, output);
         step->insert(QStringLiteral("output"), output);
         if (file.exists()) {
             const ProbeResult probed = probe(m_backend.ffprobeExecutable(), output);
             checks.add(QStringLiteral("ffprobe reads it"), probed.ok, probed.error);
-            if (probed.ok) {
+            if (probed.ok && audioOnly) {
+                // audio-only: a WAV / FLAC file of the Audio tab's choices
+                const QString codecChoice = before.value(QStringLiteral("AUDIO_MODE_CODEC_CHOICE"));
+                const QString wantFormat = codecChoice == QLatin1String("24-bit FLAC") ? QStringLiteral("flac") : QStringLiteral("wav");
+                checks.add(QStringLiteral("format %1").arg(wantFormat), probed.format == wantFormat, probed.format);
+                checks.add(QStringLiteral("no video"), probed.videoCodecs.isEmpty(), probed.videoCodecs.join(QStringLiteral(",")));
+                const QString wantAudio = expectedAudioCodec(codecChoice, before.value(QStringLiteral("AUDIO_BIT_DEPTH_CHOICE")));
+                checks.add(QStringLiteral("audio %1 %2").arg(codecChoice, before.value(QStringLiteral("AUDIO_BIT_DEPTH_CHOICE"))),
+                           probed.audioCodecs == QStringList{wantAudio}, probed.audioCodecs.join(QStringLiteral(",")));
+                const QString device = before.value(QStringLiteral("AUDIO_DEV_CHOICE"));
+                const QString rateChoice = before.value(QStringLiteral("AUDIO_MODE_SR_CHOICE"));
+#if defined(Q_OS_WIN)
+                const bool card = device == QLatin1String("Blackmagic");
+#else
+                const bool card = device.contains(QLatin1String("Blackmagic"));
+#endif
+                const int wantRate = card ? 48000   // the card records 48 kHz (the script ignores the rate)
+                                     : rateChoice == QLatin1String("96 kHz") ? 96000
+                                     : rateChoice == QLatin1String("44.1 kHz") ? 44100 : 48000;
+                checks.add(QStringLiteral("sample rate %1").arg(wantRate), probed.sampleRate == wantRate, QString::number(probed.sampleRate));
+                const int wantChannels = before.value(QStringLiteral("AUDIO_CHANNEL_CHOICE")) == QLatin1String("Mono") ? 1 : 2;
+                checks.add(QStringLiteral("channels %1").arg(wantChannels), probed.channels == wantChannels, QString::number(probed.channels));
+                if (seconds > 0) {
+                    checks.add(QStringLiteral("duration %1 s").arg(seconds), std::abs(probed.duration - seconds) <= 1.0,
+                               QString::number(probed.duration, 'f', 3));
+                }
+                step->insert(QStringLiteral("format"), probed.format);
+                step->insert(QStringLiteral("duration"), probed.duration);
+                step->insert(QStringLiteral("probedAudio"), probed.audioCodecs.join(QStringLiteral(",")));
+                step->insert(QStringLiteral("sampleRate"), probed.sampleRate);
+                step->insert(QStringLiteral("channels"), probed.channels);
+            } else if (probed.ok) {
                 const QString container = before.value(QStringLiteral("CONTAINER_CHOICE"));
                 const QString wantFormat = expectedFormat(container);
                 checks.add(QStringLiteral("container %1").arg(container), probed.format.contains(wantFormat), probed.format);
                 const QString wantVideo = expectedVideoCodec(before.value(QStringLiteral("VIDEO_CODEC_CHOICE")),
                                                              before.value(QStringLiteral("VIDEO_BIT_DEPTH_CHOICE")));
-                checks.add(QStringLiteral("video %1").arg(before.value(QStringLiteral("VIDEO_CODEC_CHOICE"))),
-                           probed.videoCodecs.value(0) == wantVideo, probed.videoCodecs.join(QStringLiteral(",")));
+                // UVC Stream copy keeps the device's own stream (mjpeg, raw
+                // yuyv ...), not the Decklink tab's codec
+                const bool streamCopy = before.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QLatin1String("3")
+                                        && before.value(QStringLiteral("UVC_RECORD_CHOICE")) == QLatin1String("Stream copy");
+                if (streamCopy) {
+                    checks.add(QStringLiteral("video stream copy"), !probed.videoCodecs.isEmpty(), probed.videoCodecs.join(QStringLiteral(",")));
+                } else {
+                    checks.add(QStringLiteral("video %1").arg(before.value(QStringLiteral("VIDEO_CODEC_CHOICE"))),
+                               probed.videoCodecs.value(0) == wantVideo, probed.videoCodecs.join(QStringLiteral(",")));
+                }
                 const QString wantAudio = expectedAudioCodec(before.value(QStringLiteral("AUDIO_CODEC_CHOICE")),
                                                              before.value(QStringLiteral("AUDIO_BIT_DEPTH_CHOICE")));
                 checks.add(QStringLiteral("audio %1").arg(before.value(QStringLiteral("AUDIO_CODEC_CHOICE"))),
@@ -698,22 +748,22 @@ int MainWindow::cliSession(const QString& action, double seconds, QJsonObject* s
             const QString decode = decodeErrors(m_backend.ffmpegExecutable(), output);
             checks.add(QStringLiteral("decodes without errors"), decode.isEmpty(), decode);
         }
-        // side files, as chosen
+        // side files, as chosen (an audio-only recording has none)
         const QString base = QFileInfo(output).completeBaseName();
         const QString dir = QFileInfo(output).absolutePath();
         const QString logDir = before.value(QStringLiteral("LOGDIR")).isEmpty() ? dir : before.value(QStringLiteral("LOGDIR"));
-        if (before.value(QStringLiteral("MP4_CHOICE")) == QLatin1String("true")) {
+        if (!audioOnly && before.value(QStringLiteral("MP4_CHOICE")) == QLatin1String("true")) {
             // an MP4 recording's access copy is NAME_access.mp4 (the shell
             // never lets it overwrite the recording)
             const QString mp4 = QDir(dir).filePath(base + (output.endsWith(QLatin1String(".mp4")) ? QStringLiteral("_access.mp4") : QStringLiteral(".mp4")));
             const bool exists = QFileInfo(mp4).size() > 0;
             checks.add(QStringLiteral("access MP4"), exists && decodeErrors(m_backend.ffmpegExecutable(), mp4).isEmpty(), mp4);
         }
-        if (before.value(QStringLiteral("FRAMEMD5_CHOICE")) == QLatin1String("true")) {
+        if (!audioOnly && before.value(QStringLiteral("FRAMEMD5_CHOICE")) == QLatin1String("true")) {
             const QString md5 = QDir(logDir).filePath(base + QStringLiteral(".framemd5"));
             checks.add(QStringLiteral("framemd5"), QFileInfo(md5).size() > 0, md5);
         }
-        if (before.value(QStringLiteral("QCTOOLSXML_V2_CHOICE")) == QLatin1String("true")) {
+        if (!audioOnly && before.value(QStringLiteral("QCTOOLSXML_V2_CHOICE")) == QLatin1String("true")) {
             QStringList qc = QDir(logDir).entryList({base + QStringLiteral("*qctools*")}, QDir::Files)
                              + QDir(dir).entryList({base + QStringLiteral("*qctools*")}, QDir::Files);
             checks.add(QStringLiteral("QCTools report"), !qc.isEmpty(), qc.join(QStringLiteral(", ")));
@@ -974,6 +1024,16 @@ int MainWindow::cliCommand(const QStringList& command, QJsonObject* step) {
             out(QStringLiteral("  no DeckLink devices"));
         }
         step->insert(QStringLiteral("devices"), list);
+        return finish(0);
+    }
+    if (name == QLatin1String("audio-devices")) {
+        refreshAudioDevices();
+        QJsonArray audio;
+        for (int i = 0; i < m_audioDeviceCombo->count(); ++i) {
+            out(QStringLiteral("  audio: %1 = %2").arg(m_audioDeviceCombo->itemData(i).toString(), m_audioDeviceCombo->itemText(i)));
+            audio.append(m_audioDeviceCombo->itemData(i).toString());
+        }
+        step->insert(QStringLiteral("audio"), audio);
         return finish(0);
     }
     if (name == QLatin1String("uvc-devices")) {

@@ -228,6 +228,14 @@ QStringList VrecordConfig::validate() const {
         && value(QStringLiteral("DECKLINK_INPUT_CHOICE")).isEmpty()) {
         issues << QStringLiteral("ERROR: Select a DeckLink device.");
     }
+    if (value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("2")) {
+        const QString audioDevice = value(QStringLiteral("AUDIO_DEV_CHOICE"));
+        if (audioDevice.isEmpty()) {
+            issues << QStringLiteral("ERROR: Select an audio device on the Audio tab.");
+        } else if (audioDevice == QStringLiteral("Blackmagic") && value(QStringLiteral("DECKLINK_INPUT_CHOICE")).isEmpty()) {
+            issues << QStringLiteral("ERROR: Blackmagic audio needs a DeckLink device on the Decklink tab.");
+        }
+    }
     if (value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("3")) {
         if (value(QStringLiteral("UVC_VIDEO_DEVICE")).isEmpty()) {
             issues << QStringLiteral("ERROR: Select a UVC video device on the UVC tab.");

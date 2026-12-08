@@ -180,7 +180,7 @@ _windows_native_path(){
 # As mktemp did, the unique name itself is created (empty) and the name with
 # the extension is returned without being created.
 _maketemp(){
-    local EXT="${1:-}" TMPF
+    local EXT="${1:-}" TMPF TRIES=0
     # pure bash (noclobber = atomic create): about 30 temp files are made at
     # start-up, and on Windows every external program costs ~0.15 s to launch
     # (noclobber set and put back by hand: "local -" needs bash 4.4, and
@@ -191,7 +191,11 @@ _maketemp(){
     while : ; do
         TMPF="${MAKETEMP_DIR}/${RANDOM}${RANDOM}"
         { : > "${TMPF}" ; } 2>/dev/null && break
-        [[ -d "${MAKETEMP_DIR}" ]] || { [[ -n "${NOCLOBBER_WAS_ON}" ]] || set +C ; return 1 ; }
+        # no folder, or a create that keeps failing: give up, never loop for ever
+        if [[ ! -d "${MAKETEMP_DIR}" ]] || (( ++TRIES >= 100 )) ; then
+            [[ -n "${NOCLOBBER_WAS_ON}" ]] || set +C
+            return 1
+        fi
     done
     [[ -n "${NOCLOBBER_WAS_ON}" ]] || set +C
     # Windows: the native (drive-letter) form, see MAKETEMP_NATIVE_DIR
@@ -212,11 +216,23 @@ MAKETEMP_NATIVE_DIR=""
 case "$(uname -s 2>/dev/null)" in
     MINGW*|MSYS*|CYGWIN*) MAKETEMP_NATIVE_DIR="$(_windows_native_path /tmp)" ;;
 esac
-# this run's temp folder (mkdir is atomic: an existing name is never reused)
+# this run's temp folder (mkdir is atomic: an existing name is never reused).
+# Windows: plain mkdir. On MSYS2's noacl mount "mkdir -m 700" makes the folder
+# and then fails to set its mode (exit 1), so the loop never ended and left a
+# new folder in /tmp on every pass (the mode is not kept there anyway).
+# A create that keeps failing ends the run instead of looping for ever.
+MAKETEMP_TRIES=0
 while : ; do
     MAKETEMP_DIR="/tmp/${MAKETEMP_PREFIX}.$$.${RANDOM}${RANDOM}"
-    mkdir -m 700 "${MAKETEMP_DIR}" 2>/dev/null && break
-    [[ -d /tmp && -w /tmp ]] || { echo "vrecord: cannot create a temp folder in /tmp" >&2 ; exit 1 ; }
+    if [[ -n "${MAKETEMP_NATIVE_DIR}" ]] ; then
+        mkdir "${MAKETEMP_DIR}" 2>/dev/null && break
+    else
+        mkdir -m 700 "${MAKETEMP_DIR}" 2>/dev/null && break
+    fi
+    if [[ ! -d /tmp || ! -w /tmp ]] || (( ++MAKETEMP_TRIES >= 100 )) ; then
+        echo "vrecord: cannot create a temp folder in /tmp" >&2
+        exit 1
+    fi
 done
 trap _remove_temp_dir EXIT
 
@@ -733,8 +749,8 @@ _gtk_vbox_list() {
         elif  [[ "${VARIABLE_NAME}" == "AUDIO_MODE_CODEC_CHOICE" ]] ; then
             echo '<action type="refresh">VRECORD_OUTPUT_NAME</action>'
         elif [[ "${VARIABLE_NAME}" == "AUDIO_DEV_CHOICE" ]] ; then
-            echo '<action condition="command_is_true(echo \"$AUDIO_DEV_CHOICE\" | grep -vq Blackmagic && echo true)">enable:AUDIO_MODE_SR_CHOICE</action>
-                  <action condition="command_is_true(echo \"$AUDIO_DEV_CHOICE\" | grep -q Blackmagic && echo true)">disable:AUDIO_MODE_SR_CHOICE</action>
+            echo '<action condition="command_is_true(_gtk_audio_dev_is_card || echo true)">enable:AUDIO_MODE_SR_CHOICE</action>
+                  <action condition="command_is_true(_gtk_audio_dev_is_card && echo true)">disable:AUDIO_MODE_SR_CHOICE</action>
                   <action type="refresh">VRECORD_OUTPUT_NAME</action>'
         elif [[ "${VARIABLE_NAME}" == "DV_CONTAINER_CHOICE" ]] && $DVPACKAGER_INSTALLED ; then
             echo '<action condition="command_is_true( [ \"$DV_CONTAINER_CHOICE\" = \"DV\" ] && echo true)">disable:DV_RESCUE_OPTION_TC</action>
@@ -894,7 +910,10 @@ _uvc_review_options(){
         exit 2
     fi
     unset UVC_COPY
-    if [[ "${UVC_RECORD_CHOICE}" = "Stream copy" ]] ; then
+    if [[ "${UVC_RECORD_CHOICE}" = "Stream copy" ]] && [[ "${SIGNAL_INPUT}" = 'true' ]] ; then
+        # the test signal is generated frames, not a device stream to copy
+        _report -d "Test signal: UVC Stream copy has no device stream to copy; encoding the test signal instead."
+    elif [[ "${UVC_RECORD_CHOICE}" = "Stream copy" ]] ; then
         # the device's own stream, untouched: nothing decodes it for an
         # access copy, frame MD5s or QC data
         UVC_COPY="Y"
@@ -1008,9 +1027,30 @@ _setup_vrecord_input(){
     if [[ -n "${ALT_INPUT}" ]] ; then
         _set_ffmpeg_loglevel
         GRAB_INPUT+=(-i "${ALT_INPUT}")
+    elif [[ "${SIGNAL_INPUT}" = 'true' ]] && [[ "${DEVICE_INPUT_CHOICE}" = 2 ]] ; then
+        # audio only: a stereo tone at the chosen rate (440 Hz left, 880 Hz
+        # right, so a swapped pair shows), no picture
+        _set_ffmpeg_loglevel
+        local SIG_RATE
+        SIG_RATE="$(_audio_mode_rate_hz)"
+        AUDIO_INPUT="Test signal: 440Hz / 880Hz"
+        GRAB_INPUT+=(-f lavfi -i "sine=f=440:r=${SIG_RATE}[a0];sine=f=880:r=${SIG_RATE}[a1];[a0][a1]amerge=inputs=2[out0]")
     elif [[ "${SIGNAL_INPUT}" = 'true' ]] ; then
         _set_ffmpeg_loglevel
-        TEST_SIGNAL_CHOICE="testsrc=size=${SIG_GEN_SIZE}:r=${DECKLINK_FPS}"
+        # a UVC device has no standard: the chosen size and rate, else 720p
+        # at 29.97 (an empty size / rate made testsrc fail)
+        local SIG_SIZE="${SIG_GEN_SIZE}" SIG_FPS="${DECKLINK_FPS}"
+        if [[ "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
+            [[ "${UVC_SIZE_CHOICE}" =~ ^[0-9]+x[0-9]+$ ]] && SIG_SIZE="${UVC_SIZE_CHOICE}"
+            case "${UVC_FPS_CHOICE}" in
+                ""|Auto) ;;
+                59.94)  SIG_FPS="60000/1001" ;;
+                29.97)  SIG_FPS="30000/1001" ;;
+                23.976) SIG_FPS="24000/1001" ;;
+                *)      SIG_FPS="${UVC_FPS_CHOICE}" ;;
+            esac
+        fi
+        TEST_SIGNAL_CHOICE="testsrc=size=${SIG_SIZE:-1280x720}:r=${SIG_FPS:-30000/1001}"
         VIDEO_INPUT="Test signal: ${TEST_SIGNAL_CHOICE}"
         AUDIO_INPUT="Test signal: 440Hz"
         GRAB_INPUT+=(-f lavfi -i "${TEST_SIGNAL_CHOICE}")
@@ -1070,18 +1110,56 @@ _setup_vrecord_input(){
         _set_ffmpeg_loglevel
         #Mac Options
         #Linux Options
-        if [[ "${OS_TYPE}" = "linux" ]] && [[ "${AUDIO_DEV_CHOICE}" != *"Blackmagic"* ]] ; then
-            _get_audio_dev_num
+        if [[ "${OS_TYPE}" = "linux" ]] && ! _audio_dev_is_decklink ; then
             GRAB_INPUT+=(-f alsa)
             GRAB_INPUT+=(-acodec pcm_s32le -ac 2)
             GRAB_INPUT+=(${S_RATE})
-            GRAB_INPUT+=(-i hw:"${AUDIO_DEV_NUM}")
-        elif [[ "${OS_TYPE}" = "macOS" ]] && [[ "${AUDIO_DEV_CHOICE}" != *"Blackmagic"* ]] ; then
+            if _audio_dev_is_alsa_id "${AUDIO_DEV_CHOICE}" ; then
+                GRAB_INPUT+=(-i "${AUDIO_DEV_CHOICE}")
+            else
+                _get_audio_dev_num
+                GRAB_INPUT+=(-i hw:"${AUDIO_DEV_NUM}")
+            fi
+        elif [[ "${OS_TYPE}" = "macOS" ]] && ! _audio_dev_is_decklink ; then
             GRAB_INPUT+=(-f avfoundation)
             GRAB_INPUT+=(-i "none:${AUDIO_DEV_CHOICE}")
-        elif [[ "${AUDIO_DEV_CHOICE}" == *"Blackmagic"* ]] ; then
+        elif [[ "${OS_TYPE}" = "windows" ]] && ! _audio_dev_is_decklink ; then
+            # DirectShow. The rate is asked of the device: unasked it opens at
+            # its default format, often 44.1 kHz. ffmpeg's dshow input takes
+            # 16-bit samples only (sample_size 24 is refused), so a 24-bit
+            # file holds 16-bit audio
+            GRAB_INPUT+=(-f dshow)
+            GRAB_INPUT+=(-thread_queue_size 1024)
+            GRAB_INPUT+=(-sample_rate "$(_audio_mode_rate_hz)")
+            GRAB_INPUT+=(-i "audio=${AUDIO_DEV_CHOICE}")
+            if [[ "${RUNTYPE}" = "record" ]] && [[ "${AUDIO_BIT_DEPTH_CHOICE}" != "16-bit" ]] && [[ "${AUDIO_MODE_CODEC_CHOICE}" = "24-bit PCM" || "${AUDIO_MODE_CODEC_CHOICE}" = "24-bit FLAC" ]] ; then
+                _report -w "DirectShow audio devices deliver 16-bit samples through ffmpeg: the 24-bit file will hold 16-bit audio. Choose 16-bit to record it as delivered, or record the DeckLink card's audio (Blackmagic) for 24/32-bit."
+            fi
+        elif _audio_dev_is_decklink ; then
+            if [[ -z "${DECKLINK_INPUT_CHOICE}" ]] ; then
+                _report -w -t "Audio from the Blackmagic card needs a DeckLink device: none is selected or found."
+                exit 1
+            fi
             GRAB_INPUT+=(-f decklink)
-            GRAB_INPUT+=(-format_code ntsc) # just faking it for devices that can't autodetect even though it's unused
+            # the card set up as on the Decklink tab: its standard (a card
+            # opened in another mode than the source reports no input signal),
+            # video connector and audio input (embedded or analog). The
+            # standard was a fixed NTSC; that is still the fallback
+            local CARD_FORMAT="ntsc"
+            case "${STANDARD_CHOICE}" in
+                "NTSC") CARD_FORMAT="ntsc" ;;
+                "PAL")  CARD_FORMAT="pal " ;;
+                ????" - "*) CARD_FORMAT="${STANDARD_CHOICE%% - *}" ;;
+            esac
+            GRAB_INPUT+=(-format_code "${CARD_FORMAT}")
+            if [[ -n "${VIDEO_INPUT_CHOICE}" ]] ; then
+                _lookup_choice "${VIDEO_INPUT_CHOICE}"
+                [[ -n "${VIDEO_INPUT}" ]] && GRAB_INPUT+=(-video_input "${VIDEO_INPUT}")
+            fi
+            if [[ -n "${AUDIO_INPUT_CHOICE}" ]] ; then
+                _lookup_choice "${AUDIO_INPUT_CHOICE}"
+                [[ -n "${AUDIO_INPUT}" ]] && GRAB_INPUT+=(-audio_input "${AUDIO_INPUT}")
+            fi
             GRAB_INPUT+=(-channels 2)
             GRAB_INPUT+=(-audio_depth 32)
             GRAB_INPUT+=(-i "${DECKLINK_INPUT_CHOICE}")
@@ -1543,6 +1621,36 @@ _get_inputs(){
     if [[ "${#DVRESCUE_DEVICES[@]}" = 1 ]] ; then # default to first input if only one
         DVRESCUE_INPUT_CHOICE="${DVRESCUE_DEVICES[0]}"
     fi
+}
+
+# audio-only mode: the DeckLink card's own audio (ffmpeg's decklink input) or
+# a system audio device. "Blackmagic" is the card. On Linux and macOS any
+# device named for Blackmagic is the card too (as before); on Windows such a
+# name is a DirectShow device ("Blackmagic WDM Capture", an Intensity's
+# "Line In (Blackmagic ...)") and records through DirectShow
+_audio_dev_is_decklink(){
+    [[ "${AUDIO_DEV_CHOICE}" = "Blackmagic" ]] && return 0
+    [[ "${OS_TYPE}" != "windows" ]] && [[ "${AUDIO_DEV_CHOICE}" == *"Blackmagic"* ]]
+}
+
+# an ALSA device id as ffmpeg opens it (hw:CARD=MS2109,DEV=0, plughw:1,0,
+# default ...): the Qt6 window lists these. Unlike "card 1: ..." from arecord
+# it stays right when the cards are numbered differently after a reboot
+_audio_dev_is_alsa_id(){
+    [[ "${1}" =~ ^(plug)?hw: ]] || [[ "${1}" = "default" || "${1}" = "pulse" || "${1}" = "pipewire" ]]
+}
+
+# the audio-only mode's sample rate in Hz
+_audio_mode_rate_hz(){
+    if _audio_dev_is_decklink ; then
+        echo 48000   # the card's rate
+        return
+    fi
+    case "${AUDIO_MODE_SR_CHOICE}" in
+        "96 kHz")   echo 96000 ;;
+        "44.1 kHz") echo 44100 ;;
+        *)          echo 48000 ;;
+    esac
 }
 
 _get_audio_dev_num(){
@@ -2583,8 +2691,8 @@ export MAIN_DIALOG='
     <action signal="enter-notify-event" type="refresh">VRECORD_FORM_VALIDATION</action>
     <action signal="leave-notify-event" type="refresh">VRECORD_FORM_VALIDATION</action>
     <action signal="show" type="refresh">VRECORD_OUTPUT_NAME</action>
-    <action signal="show" condition="command_is_true(echo \"$AUDIO_DEV_CHOICE\" | grep -vq Blackmagic && echo true)">enable:AUDIO_MODE_SR_CHOICE</action>
-    <action signal="show" condition="command_is_true(echo \"$AUDIO_DEV_CHOICE\" | grep -q Blackmagic && echo true)">disable:AUDIO_MODE_SR_CHOICE</action>
+    <action signal="show" condition="command_is_true(_gtk_audio_dev_is_card || echo true)">enable:AUDIO_MODE_SR_CHOICE</action>
+    <action signal="show" condition="command_is_true(_gtk_audio_dev_is_card && echo true)">disable:AUDIO_MODE_SR_CHOICE</action>
     <action signal="show" condition="command_is_true( [ \"${GUI_TAB}\" != 4 -a -n \"${ID}\" ] && echo true)">enable:record_button</action>
     <action signal="show" condition="command_is_true( [ \"${GUI_TAB}\" =  4 -o -z \"${ID}\" ] && echo true)">disable:record_button</action>
     <action signal="show" condition="command_is_true( [ \"${GUI_TAB}\" != 4 -a -n \"${ID}\" ] && echo true)">enable:record_button_main</action>
@@ -2688,6 +2796,7 @@ _edit_mode(){
     GTK_INC="$(_maketemp .vrecord.gtkdialog.inc)"
     cat "${VRECORD_VARS_FILE}" > "${GTK_INC}"
     echo "CONFIG_FILE=${CONFIG_FILE}" >> "${GTK_INC}"
+    echo "OS_TYPE=\"${OS_TYPE}\"" >> "${GTK_INC}"
     echo "VRECORD_PREVIEW_TMP=\"${VRECORD_PREVIEW_TMP}\"" >> "${GTK_INC}"
     echo "VRECORD_PREVIEW_PID_TMP=\"${VRECORD_PREVIEW_PID_TMP}\"" >> "${GTK_INC}"
     echo "VRECORD_PREVIEW_STATUS_TMP=\"${VRECORD_PREVIEW_STATUS_TMP}\"" >> "${GTK_INC}"
@@ -3074,7 +3183,8 @@ _dvpackager(){
     [[ -n "${FFMPEG_BIN}" ]] && TOOL_OPTS+=(-F "${FFMPEG_BIN}")
     TOOL="$(command -v mediainfo 2>/dev/null)" && TOOL_OPTS+=(-M "${TOOL}")
     TOOL="$(command -v dvrescue 2>/dev/null)" && TOOL_OPTS+=(-D "${TOOL}")
-    TOOL="$(command -v xmlstarlet 2>/dev/null)" && TOOL_OPTS+=(-X "${TOOL}")
+    # a path, not the Windows "xmlstarlet" -> "xml" fallback function
+    TOOL="$(type -P xmlstarlet 2>/dev/null || type -P xml 2>/dev/null)" && TOOL_OPTS+=(-X "${TOOL}")
     dvpackager "${TOOL_OPTS[@]}" ${DV_RESCUE_OPTS[@]} -e "${DV_EXTENSION}" "${TARGET}"
 }
 
@@ -4226,7 +4336,12 @@ _review_all_options(){
     elif [[ "${DEVICE_INPUT_CHOICE}" = "1" ]] ; then
         _review_option -n "DVRESCUE_INPUT_CHOICE" "${DVRESCUE_DEVICES[@]}"
     elif [[ "${DEVICE_INPUT_CHOICE}" = "2" ]] ; then
-        if [[ -z "${ALT_INPUT}" ]] ; then
+        # (the test signal needs no device)
+        if [[ -z "${ALT_INPUT}" ]] && [[ "${SIGNAL_INPUT}" != 'true' ]] ; then
+            if [[ "${OS_TYPE}" = "windows" ]] && [[ -n "${AUDIO_DEV_CHOICE}" ]] && ! printf '%s\n' "${AUDIO_DEVICES[@]}" | grep -Fxq -- "${AUDIO_DEV_CHOICE}" ; then
+                _report -w "The audio device \"${AUDIO_DEV_CHOICE}\" is not connected (DirectShow lists: $(printf '"%s" ' "${AUDIO_DEVICES[@]}"))."
+                exit 2
+            fi
             _review_option -n "AUDIO_DEV_CHOICE" "${AUDIO_DEVICES[@]}"
         fi
     fi
@@ -4272,7 +4387,7 @@ _review_all_options(){
         fi
     elif [[ "${DEVICE_INPUT_CHOICE}" = "2" ]] ; then
         _review_option "AUDIO_CHANNEL_CHOICE" "${AUDIO_CHANNEL_CHOICE_OPTIONS[@]}"
-        if [[ "${AUDIO_DEV_CHOICE}" != *"Blackmagic"* ]] ; then
+        if ! _audio_dev_is_decklink ; then
             _review_option "AUDIO_MODE_SR_CHOICE" "${AUDIO_MODE_SR_CHOICE_OPTIONS[@]}"
         else
             MIDDLEOPTIONS_PRES+=(-ar 48k)
@@ -4719,6 +4834,11 @@ for PACKAGED_BIN in "${VRECORD_REAL_DIR}/../lib/vrecord/bin" "/usr/local/lib/vre
     fi
     break
 done
+# Windows: MSYS2's xmlstarlet package (the one the Windows package ships)
+# installs the tool as "xml"; every call uses the upstream name
+if ! command -v xmlstarlet >/dev/null 2>&1 && command -v xml >/dev/null 2>&1 ; then
+    xmlstarlet(){ xml "$@" ; }
+fi
 
 _process_vars_for_gtk
 
@@ -4823,9 +4943,19 @@ if [[ "${OS_TYPE}" = "linux" ]] ; then
     while read audio_device ; do
         AUDIO_DEVICES+=("${audio_device}")
     done < <(arecord -l | grep card | cut -d ':' -f1-2 | awk '{$1=$1;print}')
+    # an ALSA id (hw:CARD=..,DEV=.., as the Qt6 window saves it) is opened as is
+    if _audio_dev_is_alsa_id "${AUDIO_DEV_CHOICE}" ; then
+        AUDIO_DEVICES+=("${AUDIO_DEV_CHOICE}")
+    fi
 elif [[ "${OS_TYPE}" = "macOS" ]] ; then
     AUDIO_DEVICES=("${AVFOUNDATION_DEVICES[@]}")
+elif [[ "${OS_TYPE}" = "windows" ]] ; then
+    while IFS= read -r audio_device ; do
+        AUDIO_DEVICES+=("${audio_device}")
+    done < <(_get_dshow_audio_devices)
 fi
+# the DeckLink card's own audio (ffmpeg's decklink input)
+AUDIO_DEVICES+=("Blackmagic")
 
 # list of selections for each vrecord option
 VIDEO_INPUT_OPTIONS=("SDI" "HDMI" "Composite" "Component" "S-Video")
@@ -5201,6 +5331,10 @@ _writeingestlog "datetime_end" "$(_get_iso8601)"
 if [[ -f "${FULL_CAPTURE_LOG}" ]] && grep -q "No input signal detected" "${FULL_CAPTURE_LOG}" ; then
     if grep -q -- "- Input returned" "${FULL_CAPTURE_LOG}" ; then
         _report -w "The capture card lost its input signal during this recording - check the file (details in ${FULL_CAPTURE_LOG})."
+    elif [[ "${DEVICE_INPUT_CHOICE}" = "2" ]] ; then
+        # audio only (the card's audio): no source, or a source in another
+        # standard than the Decklink tab's
+        _report -w "The capture card reported no input signal for this recording - the audio may be silence. Check the source, its cable and the Decklink tab's Standard."
     else
         _report -w "The capture card reported no input signal for this recording - the file holds no picture from the source. Check the source and its cable."
     fi
@@ -5429,11 +5563,21 @@ if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
     if "$MKVPROPEDIT_INSTALLED" ; then
         if [[ "${CONTAINER_CHOICE}" = "Matroska" ]] && [[ "${EMBED_LOGS_CHOICE}" = "Yes" ]] ; then
             _report -dt "Vrecord is attaching logs to your Matroska file:"
-            _run_mkvpropedit "${VRECORD_OUTPUT}" --attachment-description "Capture options selected by user during vrecord process" --add-attachment "${INGESTLOG}"
-            _run_mkvpropedit "${VRECORD_OUTPUT}" --attachment-description "Full FFmpeg output from vrecord capture process" --add-attachment "${FULL_CAPTURE_LOG}"
+            # an empty file is not attached: a clean capture leaves an empty
+            # ffmpeg log (warnings only), and ffmpeg reports an empty
+            # attachment as "incomplete attachment" whenever the file is read
+            _attach_log(){
+                if [[ -s "${2}" ]] ; then
+                    _run_mkvpropedit "${VRECORD_OUTPUT}" --attachment-description "${1}" --add-attachment "${2}"
+                else
+                    _report -dt "Not attaching ${2##*/}: it is empty."
+                fi
+            }
+            _attach_log "Capture options selected by user during vrecord process" "${INGESTLOG}"
+            _attach_log "Full FFmpeg output from vrecord capture process" "${FULL_CAPTURE_LOG}"
             if [[ "${QCTOOLSXML_V2_CHOICE}" = "true" ]] ; then
-                _run_mkvpropedit "${VRECORD_OUTPUT}" --attachment-description "QCTools report from vrecord capture process (zipped XML)" --add-attachment "${QCXML}"
-                _run_mkvpropedit "${VRECORD_OUTPUT}" --attachment-description "QCTools report from vrecord capture process (Matroska report)" --add-attachment "${QCTOOLS_REPORT}"
+                _attach_log "QCTools report from vrecord capture process (zipped XML)" "${QCXML}"
+                _attach_log "QCTools report from vrecord capture process (Matroska report)" "${QCTOOLS_REPORT}"
             fi
             _report -dt "Vrecord is done attaching logs to your Matroska file!"
         fi

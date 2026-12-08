@@ -1,5 +1,5 @@
 {
-  "comment": "Load test: VrecordQt6 --cli --test-signal --report report.json run qt6/tests/e2e-load.json. Every step is a command-line command; the plan repeats them with a new recording name each round.",
+  "comment": "Load test: VrecordQt6 --cli --test-signal --report report.json run qt6/tests/e2e-load.json. Every step is a command-line command; the plan repeats them with a new recording name each round. The 4-channel mapping is a step: it needs 4+ DeckLink channels, and the set block is applied in key order. The audio-only steps (Input Mode Audio) record the test tone, so they need no audio device.",
   "repeat": 5,
   "stopOnFailure": false,
   "set": {
@@ -7,9 +7,10 @@
     "MP4_CHOICE": "true",
     "FRAMEMD5_CHOICE": "true",
     "QCTOOLSXML_V2_CHOICE": "true",
-    "AUDIO_MAPPING_CHOICE": "2 Stereo Tracks (Channels 1 & 2 -> 1st Track Stereo, Channels 3 & 4 -> 2nd Track Stereo)"
+    "DECKLINK_AUDIO_CHANNELS_CHOICE": "8"
   },
   "steps": [
+    "set AUDIO_MAPPING_CHOICE=\"2 Stereo Tracks (Channels 1 & 2 -> 1st Track Stereo, Channels 3 & 4 -> 2nd Track Stereo)\"",
     "set CONTAINER_CHOICE=Matroska VIDEO_CODEC_CHOICE=\"FFV1 version 3\" AUDIO_CODEC_CHOICE=\"24-bit FLAC\"",
     "record 10",
     "set CONTAINER_CHOICE=QuickTime VIDEO_CODEC_CHOICE=\"ProRes (HQ)\" AUDIO_CODEC_CHOICE=\"24-bit PCM\" VIDEO_BIT_DEPTH_CHOICE=\"10 bit\"",
@@ -18,6 +19,12 @@
     "audio-check 3",
     "set STANDARD_CHOICE=PAL",
     "record 5",
-    "set STANDARD_CHOICE=NTSC"
+    "set STANDARD_CHOICE=NTSC",
+    "set DEVICE_INPUT_CHOICE=2 AUDIO_MODE_CODEC_CHOICE=\"24-bit PCM\" AUDIO_MODE_BIT_DEPTH_CHOICE=24-bit AUDIO_CHANNEL_CHOICE=Stereo AUDIO_MODE_SR_CHOICE=\"96 kHz\"",
+    "record 5",
+    "set AUDIO_MODE_CODEC_CHOICE=\"24-bit FLAC\" AUDIO_CHANNEL_CHOICE=Mono AUDIO_MODE_SR_CHOICE=\"48 kHz\"",
+    "record 5",
+    "passthrough 3",
+    "set DEVICE_INPUT_CHOICE=0"
   ]
 }

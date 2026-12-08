@@ -268,6 +268,35 @@ bool systemPrefersDarkTheme() {
 namespace {
 bool s_cliMode = false;
 QString s_configPathOverride;
+
+// audio-only mode (DEVICE_INPUT_CHOICE 2): the system API the script records
+// a device through, and "Blackmagic" = the DeckLink card's own audio
+const QString kAudioCard = QStringLiteral("Blackmagic");
+
+QString audioApiName() {
+#if defined(Q_OS_WIN)
+    return QStringLiteral("DirectShow");
+#elif defined(Q_OS_MACOS)
+    return QStringLiteral("AVFoundation");
+#else
+    return QStringLiteral("ALSA");
+#endif
+}
+
+QString audioDeviceLabel(const QString& id) {
+    return id == kAudioCard ? QStringLiteral("Blackmagic (DeckLink card audio)") : id;
+}
+
+// as the script's _audio_dev_is_decklink: the card records at 48 kHz. On
+// Windows another Blackmagic-named device ("Blackmagic WDM Capture", an
+// Intensity's "Line In (Blackmagic ...)") is a DirectShow device
+bool audioDeviceIsCard(const QString& id) {
+#if defined(Q_OS_WIN)
+    return id == kAudioCard;
+#else
+    return id.contains(kAudioCard);
+#endif
+}
 }  // namespace
 
 void MainWindow::setCliMode(bool enabled) {
@@ -1247,7 +1276,19 @@ void MainWindow::buildUi() {
     dvRoot->addStretch();
     m_tabs->addTab(dvTab, QStringLiteral("DV"));
 
-    m_audioDeviceCombo = makeCombo({QStringLiteral("default"), QStringLiteral("Blackmagic"), QStringLiteral("Line In"), QStringLiteral("Microphone")});
+    // listed from the system (refreshAudioDevices): text = name, data = what
+    // the script opens (AUDIO_DEV_CHOICE)
+    m_audioDeviceCombo = new QComboBox(this);
+    m_audioDeviceCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_audioDeviceCombo->setMinimumContentsLength(24);
+    m_audioDeviceCombo->setToolTip(QStringLiteral("The audio capture device (%1).\n"
+                                                  "Blackmagic: the DeckLink card's own audio (selected on the Decklink tab), at 48 kHz.")
+                                       .arg(audioApiName()));
+    auto* audioRefreshButton = new QPushButton(styleIcon(QStyle::SP_BrowserReload), QString(), this);
+    audioRefreshButton->setProperty("cliAction", QStringLiteral("audio-devices"));
+    audioRefreshButton->setIconSize(QSize(20, 20));
+    audioRefreshButton->setFixedSize(32, 28);
+    audioRefreshButton->setToolTip(QStringLiteral("List the audio devices again"));
     m_audioModeCodecCombo = makeCombo(VrecordOptions::audioModeCodecs());
     labelAudioCodecItems(m_audioModeCodecCombo);
     m_audioModeBitDepthCombo = makeCombo(VrecordOptions::audioBitDepths());
@@ -1259,7 +1300,10 @@ void MainWindow::buildUi() {
     auto* audioBox = new QGroupBox(QStringLiteral("Audio input options"), audioTab);
     auto* audioLayout = new QGridLayout(audioBox);
     audioLayout->addWidget(new QLabel(QStringLiteral("Select an Audio Device"), audioBox), 0, 0);
-    audioLayout->addWidget(m_audioDeviceCombo, 1, 0);
+    auto* audioDeviceRow = new QHBoxLayout();
+    audioDeviceRow->addWidget(m_audioDeviceCombo, 1);
+    audioDeviceRow->addWidget(audioRefreshButton);
+    audioLayout->addLayout(audioDeviceRow, 1, 0);
     audioLayout->addWidget(new QLabel(QStringLiteral("Select Audio Codec"), audioBox), 0, 1);
     audioLayout->addWidget(m_audioModeCodecCombo, 1, 1);
     audioLayout->addWidget(new QLabel(QStringLiteral("Select Audio Channels"), audioBox), 0, 2);
@@ -1271,6 +1315,13 @@ void MainWindow::buildUi() {
     audioRoot->addWidget(audioBox);
     audioRoot->addStretch();
     m_tabs->addTab(audioTab, QStringLiteral("Audio"));
+    connect(audioRefreshButton, &QPushButton::clicked, this, &MainWindow::refreshAudioDevices);
+    // listed the first time the tab (or the Audio input) is used
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this, audioTab](int index) {
+        if (m_tabs->widget(index) == audioTab && !m_audioListed) {
+            refreshAudioDevices();
+        }
+    });
 
     // ---- UVC: any capture device the system's capture API reaches
     m_uvcVideoCombo = new QComboBox(this);
@@ -2228,6 +2279,9 @@ void MainWindow::buildUi() {
             if (radio == m_inputChoiceRadios.value(QStringLiteral("3")) && !m_uvcListed) {
                 refreshUvcDevices();
             }
+            if (radio == m_inputChoiceRadios.value(QStringLiteral("2")) && !m_audioListed) {
+                refreshAudioDevices();
+            }
             restartPreviewIfRunning();
         });
     }
@@ -2420,7 +2474,16 @@ void MainWindow::populateFromConfig() {
     setChoice(m_audioBitDepthCombo, m_config.value(QStringLiteral("AUDIO_BIT_DEPTH_CHOICE")), QStringLiteral("24-bit"));
     setComboValue(m_dvDeviceCombo, m_config.value(QStringLiteral("DVRESCUE_INPUT_CHOICE"), QStringLiteral("auto")));
     setChoice(m_dvContainerCombo, m_config.value(QStringLiteral("DV_CONTAINER_CHOICE")), QStringLiteral("DV"));
-    setComboValue(m_audioDeviceCombo, m_config.value(QStringLiteral("AUDIO_DEV_CHOICE"), QStringLiteral("default")));
+    {
+        // the saved audio device stands until the devices are listed
+        const QString audioDevice = m_config.value(QStringLiteral("AUDIO_DEV_CHOICE"));
+        if (!audioDevice.isEmpty() && m_audioDeviceCombo->findData(audioDevice) < 0) {
+            m_audioDeviceCombo->addItem(audioDeviceLabel(audioDevice), audioDevice);
+        }
+        if (!audioDevice.isEmpty()) {
+            m_audioDeviceCombo->setCurrentIndex(m_audioDeviceCombo->findData(audioDevice));
+        }
+    }
     setChoice(m_audioModeCodecCombo, m_config.value(QStringLiteral("AUDIO_MODE_CODEC_CHOICE")), QStringLiteral("24-bit PCM"));
     setChoice(m_audioChannelsCombo, m_config.value(QStringLiteral("AUDIO_CHANNEL_CHOICE")), QStringLiteral("Stereo"));
     setChoice(m_audioSampleRateCombo, m_config.value(QStringLiteral("AUDIO_MODE_SR_CHOICE")), QStringLiteral("48 kHz"));
@@ -2531,7 +2594,7 @@ void MainWindow::syncConfigFromUi() {
     m_config.setValue(QStringLiteral("ASPECT_ENFORCE_CHOICE"), m_enforceAspectCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
     m_config.setValue(QStringLiteral("DVRESCUE_INPUT_CHOICE"), m_dvDeviceCombo->currentText());
     m_config.setValue(QStringLiteral("DV_CONTAINER_CHOICE"), choiceValue(m_dvContainerCombo));
-    m_config.setValue(QStringLiteral("AUDIO_DEV_CHOICE"), m_audioDeviceCombo->currentText());
+    m_config.setValue(QStringLiteral("AUDIO_DEV_CHOICE"), m_audioDeviceCombo->currentData().toString());
     m_config.setValue(QStringLiteral("AUDIO_MODE_CODEC_CHOICE"), choiceValue(m_audioModeCodecCombo));
     m_config.setValue(QStringLiteral("AUDIO_CHANNEL_CHOICE"), m_audioChannelsCombo->currentText());
     m_config.setValue(QStringLiteral("AUDIO_MODE_SR_CHOICE"), m_audioSampleRateCombo->currentText());
@@ -2808,6 +2871,46 @@ void MainWindow::refreshDeckLinkDevices() {
     if (m_uvcListed) {
         refreshUvcDevices();
     }
+    if (m_audioListed) {
+        refreshAudioDevices();   // the Blackmagic entry follows the cards
+    }
+    updateDerivedState();
+}
+
+// the system's audio capture devices into the Audio tab - the listing the UVC
+// tab uses (DirectShow, AVFoundation, ALSA ids such as hw:CARD=X,DEV=0) -
+// and the DeckLink card's own audio. The chosen device stays selected, and a
+// saved device that is not connected stays listed (marked)
+void MainWindow::refreshAudioDevices() {
+    if (!m_audioDeviceCombo) {
+        return;
+    }
+    QList<Uvc::Device> audio;
+    QString errorMessage;
+    if (!BackendController::testMode() && !m_backend.listUvcDevices(nullptr, &audio, &errorMessage)) {
+        appendActivity(QStringLiteral("Audio devices: %1").arg(errorMessage));
+    }
+    m_audioListed = true;
+    QString chosen = m_audioDeviceCombo->currentData().toString();
+    if (chosen.isEmpty()) {
+        chosen = m_config.value(QStringLiteral("AUDIO_DEV_CHOICE"));
+    }
+    {
+        QSignalBlocker block(m_audioDeviceCombo);
+        m_audioDeviceCombo->clear();
+        for (const Uvc::Device& device : audio) {
+            m_audioDeviceCombo->addItem(device.name, device.id);
+        }
+        if (!m_devices.isEmpty() || chosen == kAudioCard) {
+            m_audioDeviceCombo->addItem(audioDeviceLabel(kAudioCard), kAudioCard);
+        }
+        if (!chosen.isEmpty() && m_audioDeviceCombo->findData(chosen) < 0) {
+            m_audioDeviceCombo->addItem(QStringLiteral("%1 (not connected)").arg(chosen), chosen);
+        }
+        const int index = m_audioDeviceCombo->findData(chosen);
+        m_audioDeviceCombo->setCurrentIndex(index >= 0 ? index : 0);
+    }
+    appendActivity(QStringLiteral("Audio devices (%1): %2").arg(audioApiName()).arg(audio.size()));
     updateDerivedState();
 }
 
@@ -3112,6 +3215,8 @@ void MainWindow::applyCodecConstraints() {
     m_audioBitDepthCombo->setEnabled(VrecordOptions::audioCodecHasBitDepth(choiceValue(m_audioCodecCombo)));
     m_ffv1SlicesCombo->setEnabled(m_videoCodecCombo->currentText() == QStringLiteral("FFV1 version 3"));
     m_audioModeBitDepthCombo->setEnabled(VrecordOptions::audioCodecHasBitDepth(choiceValue(m_audioModeCodecCombo)));
+    // the DeckLink card's audio is 48 kHz: the script ignores the rate for it
+    m_audioSampleRateCombo->setEnabled(!audioDeviceIsCard(m_audioDeviceCombo->currentData().toString()));
 
     // 2 capture channels: no mapping that reads channels 3 / 4
     const QString channels = m_captureChannelsCombo->currentText();

@@ -137,7 +137,31 @@ _list_decklink_sources(){
 }
 _get_format_list(){ echo -e "NTSC\nPAL"; }
 _get_audio_device_list(){
-    "${FFMPEG_BIN}" -nostdin -hide_banner -f dshow -list_devices true -i dummy 2>&1 | sed -n '/DirectShow audio devices/,/DirectShow video devices/p' | grep -o '"[^"]*"' | tr -d '"' || true
+    _get_dshow_audio_devices
+    echo "Blackmagic"   # the DeckLink card's own audio (decklink input)
+}
+# GTK: the audio-only device is the DeckLink card ("Blackmagic"; on Linux and
+# macOS any Blackmagic-named device): its rate is fixed at 48 kHz. On Windows
+# another Blackmagic-named device is a DirectShow one with its own rate
+_gtk_audio_dev_is_card(){
+    [ "${AUDIO_DEV_CHOICE}" = "Blackmagic" ] && return 0
+    [ "${OS_TYPE}" != "windows" ] && echo "${AUDIO_DEV_CHOICE}" | grep -q Blackmagic
+}
+
+# DirectShow audio capture devices, one name per line (Windows). ffmpeg 5 and
+# later mark each device "(audio)" / "(audio, video)"; older ones list them
+# under a "DirectShow audio devices" header. Alternative names (@device_...)
+# are left out.
+_get_dshow_audio_devices(){
+    "${FFMPEG_BIN}" -nostdin -hide_banner -f dshow -list_devices true -i dummy 2>&1 | awk '
+        /DirectShow video devices/ { section = "video"; next }
+        /DirectShow audio devices/ { section = "audio"; next }
+        /Alternative name/ { next }
+        match($0, /"[^"]*"/) {
+            name = substr($0, RSTART + 1, RLENGTH - 2)
+            kinds = substr($0, RSTART + RLENGTH)
+            if (kinds ~ /\(.*audio.*\)/ || (kinds !~ /\(/ && section == "audio")) print name
+        }' || true
 }
 _get_dvrescue_input_list(){ echo ""; }
 _get_summary(){
