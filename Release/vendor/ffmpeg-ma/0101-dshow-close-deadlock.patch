@@ -1,0 +1,85 @@
+dshow: no deadlock when closing a device that is the graph's clock
+
+A capture filter that is also the graph's reference clock (Blackmagic WDM
+Capture and other KS proxy filters) takes its own lock in
+IMediaControl_Stop and waits there for its delivery thread. That thread,
+inside our IMemInputPin::Receive, calls IReferenceClock_GetTime on the same
+filter and waits for the same lock: avformat_close_input never returned
+(the output was complete, the process hung). Seen with ffmpeg 9.0.1 on an
+Intensity Pro 4K: 10 of 10 runs hung before, 0 of 10 after.
+
+Receive now counts itself in a "receiving" counter and drops the sample
+once "stopping" is set; dshow_read_close sets stopping and waits for the
+calls in flight (2 s at most) before it stops the graph.
+
+--- a/libavdevice/dshow_capture.h
++++ b/libavdevice/dshow_capture.h
+@@ -260,6 +260,11 @@
+     int stream_index;
+     int64_t start_time;
+     void (*callback)(void *priv_data, int index, uint8_t *buf, int buf_size, int64_t time, enum dshowDeviceType type);
++    /* closing: Receive drops samples once stopping is set, and
++     * dshow_read_close waits for the Receive calls in flight (receiving)
++     * before it stops the graph */
++    volatile LONG stopping;
++    volatile LONG receiving;
+ };
+ 
+ long          WINAPI ff_dshow_filter_QueryInterface (DShowFilter *, const GUID *, void **);
+--- a/libavdevice/dshow_pin.c
++++ b/libavdevice/dshow_pin.c
+@@ -287,7 +287,7 @@
+     dshowdebug("ff_dshow_meminputpin_GetAllocatorRequirements(%p)\n", this);
+     return E_NOTIMPL;
+ }
+-long WINAPI ff_dshow_meminputpin_Receive(DShowMemInputPin *this, IMediaSample *sample)
++static long dshow_meminputpin_receive_sample(DShowMemInputPin *this, IMediaSample *sample)
+ {
+     DShowPin *pin = (DShowPin *) ((uint8_t *) this - imemoffset);
+     enum dshowDeviceType devtype = pin->filter->type;
+@@ -355,6 +355,25 @@
+ 
+     return S_OK;
+ }
++/* A capture filter that is also the graph's reference clock (Blackmagic WDM
++ * Capture, other KS proxy filters) holds its own lock in IMediaControl_Stop
++ * while it waits for its delivery thread - and that thread, inside this
++ * Receive, waits for the same lock in IReferenceClock_GetTime: the close
++ * deadlocked. Once dshow_read_close sets stopping, samples are dropped
++ * before the clock is touched; it waits for the calls already in here
++ * (receiving) before it stops the graph. */
++long WINAPI ff_dshow_meminputpin_Receive(DShowMemInputPin *this, IMediaSample *sample)
++{
++    DShowPin *pin = (DShowPin *) ((uint8_t *) this - imemoffset);
++    DShowFilter *filter = pin->filter;
++    long ret = S_OK;
++
++    InterlockedIncrement(&filter->receiving);
++    if (!InterlockedCompareExchange(&filter->stopping, 0, 0))
++        ret = dshow_meminputpin_receive_sample(this, sample);
++    InterlockedDecrement(&filter->receiving);
++    return ret;
++}
+ long WINAPI ff_dshow_meminputpin_ReceiveMultiple(DShowMemInputPin *this,
+                                  IMediaSample **samples, long n, long *nproc)
+ {
+--- a/libavdevice/dshow.c
++++ b/libavdevice/dshow.c
+@@ -241,6 +241,17 @@
+     struct dshow_ctx *ctx = s->priv_data;
+     PacketListEntry *pktl;
+ 
++    /* no Receive may wait for the device's clock while Stop holds the
++     * device's lock (see ff_dshow_meminputpin_Receive): drop samples from
++     * now on, and let the calls in flight finish first (2 s at most) */
++    for (int i = 0; i < 2; i++)
++        if (ctx->capture_filter[i])
++            InterlockedExchange(&ctx->capture_filter[i]->stopping, 1);
++    for (int i = 0; i < 2; i++)
++        for (int ms = 0; ctx->capture_filter[i] && ms < 2000 &&
++                         InterlockedCompareExchange(&ctx->capture_filter[i]->receiving, 0, 0); ms++)
++            Sleep(1);
++
+     if (ctx->control) {
+         IMediaControl_Stop(ctx->control);
+         IMediaControl_Release(ctx->control);

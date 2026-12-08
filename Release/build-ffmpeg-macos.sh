@@ -108,7 +108,7 @@ while read -r name sum ; do
     fetch "https://raw.githubusercontent.com/MediaArea/ffmpeg-ma-patch/${PATCH_COMMIT}/${name}" "$name" "$sum"
     (cd "$WORK/ffmpeg-9.0.1" && patch -p1 -N -s -i "$DL/$name")
 done < "$ROOT/Release/vendor/ffmpeg-ma/series"
-for p in "$ROOT"/Release/vendor/ffmpeg-ma/0100-*.patch ; do
+for p in "$ROOT"/Release/vendor/ffmpeg-ma/01[0-9][0-9]-*.patch ; do
     (cd "$WORK/ffmpeg-9.0.1" && patch -p1 -N -s -i "$p")
 done
 
@@ -206,7 +206,7 @@ for enc in libopus libopenh264 libx264 h264_videotoolbox ffv1 libopenjpeg ; do
 done
 {
     echo "ffmpeg-ma for macOS $(uname -m), built $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    echo "FFmpeg 9.0.1 + ffmpeg-ma-patch ${PATCH_COMMIT} + vrecord 0100; HarfBuzz ${HB} and OpenJPEG ${OPJ} (static); DeckLink headers ${DLSDK_COMMIT}"
+    echo "FFmpeg 9.0.1 + ffmpeg-ma-patch ${PATCH_COMMIT} + vrecord 0100 (DeckLink IID) / 0101 (dshow close); HarfBuzz ${HB} and OpenJPEG ${OPJ} (static); DeckLink headers ${DLSDK_COMMIT}"
     "$OUT/bin/ffmpeg-ma" -hide_banner -buildconf 2>&1 | head -40
 } > "$OUT/BUILDINFO"
 du -sh "$OUT"

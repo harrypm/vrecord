@@ -129,7 +129,7 @@ if [[ ! -x "$OUT/bin/ffmpeg-ma" ]] || [[ ! -x "$OUT/bin/mpv" && ! -f "$FFLIBS/li
         fetch "https://raw.githubusercontent.com/MediaArea/ffmpeg-ma-patch/${PATCH_COMMIT}/${name}" "$name" "$sum"
         (cd "$WORK/ffmpeg-9.0.1" && patch -p1 -N -s -i "$DL/$name")
     done < "$ROOT/Release/vendor/ffmpeg-ma/series"
-    for p in "$ROOT"/Release/vendor/ffmpeg-ma/0100-*.patch ; do
+    for p in "$ROOT"/Release/vendor/ffmpeg-ma/01[0-9][0-9]-*.patch ; do
         (cd "$WORK/ffmpeg-9.0.1" && patch -p1 -N -s -i "$p")
     done
 

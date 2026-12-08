@@ -115,7 +115,7 @@ Every tool in the Qt6 packages is vendored: `Release/build-linux-deps.sh` builds
 
 | Tool | Version | Source |
 |---|---|---|
-| ffmpeg-ma, ffplay-ma, ffprobe-ma | FFmpeg 9.0.1 + ffmpeg-ma patch set | built (DeckLink, drawtext, x264 / OpenH264 / Opus / OpenJPEG, VAAPI / VDPAU / NVDEC, ALSA / Pulse / V4L2) |
+| ffmpeg-ma, ffplay-ma, ffprobe-ma | FFmpeg 9.0.1 + ffmpeg-ma patch set + Vrecord's `Release/vendor/ffmpeg-ma/01xx` patches (Windows DeckLink IID; DirectShow close deadlock) | built (DeckLink, drawtext, x264 / OpenH264 / Opus / OpenJPEG, VAAPI / VDPAU / NVDEC, ALSA / Pulse / V4L2) |
 | DeckLink SDK headers | MediaArea/decklink-sdk-headers 27a47e38 | pinned archive |
 | mpv | 0.42.0 + libplacebo 7.387.0 | built against the libav\* above (Meson 1.12.1) |
 | gtkdialog | 0.8.5e | built (GTK2) |

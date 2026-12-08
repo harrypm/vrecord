@@ -51,7 +51,8 @@ fi
 
 # ---------------------------------------------------------------- ffmpeg-ma
 # FFmpeg 9.0.1 + MediaArea's ffmpeg-ma patch set (pinned commit, as the
-# mediaarea/homebrew-mediaarea formula) + vrecord's Windows DeckLink patch,
+# mediaarea/homebrew-mediaarea formula) + vrecord's patches (0100 Windows
+# DeckLink IID, 0101 dshow close deadlock),
 # built with decklink + drawtext (Release/build-ffmpeg-windows.sh flags)
 if [[ ! -x "$B/ffmpeg-install/bin/ffmpeg.exe" ]] ; then
     step "ffmpeg-ma"
@@ -65,7 +66,7 @@ if [[ ! -x "$B/ffmpeg-install/bin/ffmpeg.exe" ]] ; then
         fetch "https://raw.githubusercontent.com/MediaArea/ffmpeg-ma-patch/${PATCH_COMMIT}/${name}" "$name" "$sum"
         (cd "$B/ffmpeg-9.0.1" && patch -p1 -N -s -i "$DL/$name")
     done < "$ROOT/Release/vendor/ffmpeg-ma/series"
-    for p in "$ROOT"/Release/vendor/ffmpeg-ma/0100-*.patch ; do
+    for p in "$ROOT"/Release/vendor/ffmpeg-ma/01[0-9][0-9]-*.patch ; do
         (cd "$B/ffmpeg-9.0.1" && patch -p1 -N -s -i "$p")
     done
     bash "$ROOT/Release/build-ffmpeg-windows.sh" "$B"
