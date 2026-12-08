@@ -341,6 +341,69 @@ bool DeckLinkDiscovery::applyOutputConnection(const QString& deviceName, const Q
     return applyConnection(deviceName, bmdDeckLinkConfigVideoOutputConnection, connectionName, errorMessage);
 }
 
+bool DeckLinkDiscovery::connectionCarriesMode(const QString& connectionName, bool sd, int height) {
+    if (connectionName == QStringLiteral("Composite") || connectionName == QStringLiteral("S-Video")) {
+        return sd;
+    }
+    if (connectionName == QStringLiteral("Component")) {
+        return height <= 1080;
+    }
+    return true;   // SDI, HDMI, optical SDI
+}
+
+bool DeckLinkDiscovery::applyOutputConnectionsForMode(const QString& deviceName, bool sd, int height, QString* applied,
+                                                      QString* errorMessage) {
+    return withDevice(deviceName, [&](IDeckLink* deckLink) {
+        DLInt supported = 0;
+        IDeckLinkProfileAttributes* attributes = nullptr;
+        if (deckLink->QueryInterface(IID_IDeckLinkProfileAttributes, reinterpret_cast<void**>(&attributes)) == S_OK && attributes) {
+            attributes->GetInt(BMDDeckLinkVideoOutputConnections, &supported);
+            attributes->Release();
+        }
+        IDeckLinkConfiguration* configuration = nullptr;
+        if (deckLink->QueryInterface(IID_IDeckLinkConfiguration, reinterpret_cast<void**>(&configuration)) != S_OK || !configuration) {
+            if (errorMessage) {
+                *errorMessage = QStringLiteral("Device %1 does not expose the DeckLink configuration interface.").arg(deviceName);
+            }
+            return false;
+        }
+        auto release = qScopeGuard([configuration] { configuration->Release(); });
+        // the output connection takes ONE connector (a mask of several is
+        // refused, E_INVALIDARG); the driver keeps the digital outputs on and
+        // pairs its analog outputs itself - on an Intensity Pro 4K Composite
+        // reads back as HDMI + Composite + S-Video, Component as HDMI +
+        // Component. So: SD on the composite group, HD up to 1080 lines on
+        // Component, anything else on a digital output
+        QList<DLInt> candidates;
+        if (sd) {
+            candidates << bmdVideoConnectionComposite << bmdVideoConnectionSVideo << bmdVideoConnectionComponent;
+        } else if (height <= 1080) {
+            candidates << bmdVideoConnectionComponent;
+        }
+        candidates << bmdVideoConnectionHDMI << bmdVideoConnectionSDI << bmdVideoConnectionOpticalSDI;
+        for (const DLInt connection : candidates) {
+            if (!(supported & connection) || FAILED(configuration->SetInt(bmdDeckLinkConfigVideoOutputConnection, connection))) {
+                continue;
+            }
+            DLInt readback = 0;
+            if (configuration->GetInt(bmdDeckLinkConfigVideoOutputConnection, &readback) == S_OK && (readback & connection) == connection) {
+                configuration->WriteConfigurationToPreferences();
+                if (applied) {
+                    *applied = connectionNamesFromMask(readback).join(QStringLiteral(" + "));
+                }
+                return true;
+            }
+        }
+        DLInt current = 0;
+        configuration->GetInt(bmdDeckLinkConfigVideoOutputConnection, &current);
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("%1 took none of the output connectors for this standard; it stays on %2")
+                                .arg(deviceName, connectionNamesFromMask(current).join(QStringLiteral(" + ")));
+        }
+        return false;
+    }, errorMessage);
+}
+
 bool DeckLinkDiscovery::applyConnection(const QString& deviceName, std::int64_t configurationId, const QString& connectionName, QString* errorMessage) {
     const int64_t connectionMask = connectionMaskForName(connectionName);
     if (connectionMask == 0) {

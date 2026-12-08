@@ -63,7 +63,7 @@ The exit code is 0 when every step passed and 1 otherwise. Options are parsed be
 | `seek TIMECODE` | timecode box | |
 | `stop-output` | Stop Output | |
 | `test-signal on\|off` | Test signal output | |
-| `apply-connector` | Video Output connector | |
+| `apply-connector` | Video Output connector | Prints the connectors the card has on. Auto follows the output standard: NTSC / PAL on Composite and S-Video, HD on Component (HDMI / SDI stay on). |
 | `deck VERB [PARAM]` | RS-422 deck buttons | `play`, `stop`, `rewind`, `fastforward`, `stepforward`, `stepback`, `eject`, `gototimecode TC`. |
 | `timecode-scan` | Scan timecode types | |
 | `components` | Config tab indicator lights | Fails when a required tool is missing. |

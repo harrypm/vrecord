@@ -4940,9 +4940,12 @@ if [[ -z "${PREVIEW_RELAY_DEV_CHOICE}" ]] ; then
 fi
 
 if [[ "${OS_TYPE}" = "linux" ]] ; then
-    while read audio_device ; do
-        AUDIO_DEVICES+=("${audio_device}")
-    done < <(arecord -l | grep card | cut -d ':' -f1-2 | awk '{$1=$1;print}')
+    # arecord (alsa-utils) may be missing: ALSA ids below still work
+    if command -v arecord >/dev/null 2>&1 ; then
+        while read audio_device ; do
+            AUDIO_DEVICES+=("${audio_device}")
+        done < <(arecord -l | grep card | cut -d ':' -f1-2 | awk '{$1=$1;print}')
+    fi
     # an ALSA id (hw:CARD=..,DEV=.., as the Qt6 window saves it) is opened as is
     if _audio_dev_is_alsa_id "${AUDIO_DEV_CHOICE}" ; then
         AUDIO_DEVICES+=("${AUDIO_DEV_CHOICE}")
@@ -4959,7 +4962,7 @@ AUDIO_DEVICES+=("Blackmagic")
 
 # list of selections for each vrecord option
 VIDEO_INPUT_OPTIONS=("SDI" "HDMI" "Composite" "Component" "S-Video")
-TEST_SIGNAL_PATTERN_OPTIONS=("SMPTE SD Bars (75%)" "SMPTE SD Bars (100%)" "EBU Bars (75%)" "EBU Bars (100%)" "SMPTE RP 219 \"HDTV\" Bars (75%)" "SMPTE RP 219 \"UHDTV\" Bars (75%, BT.2020)" "BT.2111 HDR Bars (HLG 1080p)" "BT.2111 HDR Bars (PQ 1080p)" "BT.2111 HDR Bars (HLG 2160p)" "BT.2111 HDR Bars (PQ 2160p)" "FFmpeg Bars" "Test Pattern" "RGB Bars" "YUV Bars")
+TEST_SIGNAL_PATTERN_OPTIONS=("SMPTE SD Bars (75%)" "EBU Bars (75%)" "SMPTE SD Bars (100%)" "EBU Bars (100%)" "SMPTE RP 219 \"HDTV\" Bars (75%)" "SMPTE RP 219 \"UHDTV\" Bars (75%, BT.2020)" "BT.2111 HDR Bars (HLG 1080p)" "BT.2111 HDR Bars (PQ 1080p)" "BT.2111 HDR Bars (HLG 2160p)" "BT.2111 HDR Bars (PQ 2160p)" "FFmpeg Bars" "Test Pattern" "RGB Bars" "YUV Bars")
 TEST_SIGNAL_AUDIO_OPTIONS=("1 kHz Tone" "Stereo 1k/440" "Silence")
 AUDIO_INPUT_OPTIONS=("Analog" "SDI Embedded Audio" "Digital Audio (AES/EBU)" "Analog (XLR)" "Analog (RCA)" "Microphone")
 CONTAINER_OPTIONS=("QuickTime" "Matroska" "AVI" "MXF" "MP4")

@@ -1210,11 +1210,18 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     }
 
     // pane: the raster's display aspect (an SD raster takes the Display
-    // Aspect Ratio choice); Auto size: 16:9 with the picture fitted in it
+    // Aspect Ratio choice). Auto size: the raster ffmpeg reported for this
+    // device last time (the preview relaunches once when it learns it or it
+    // changes); not known yet: 16:9 with the picture fitted in it
     static const QRegularExpression sizePattern(QStringLiteral("^(\\d+)x(\\d+)$"));
     const auto sizeMatch = sizePattern.match(settings.size);
-    const int sourceWidth = sizeMatch.hasMatch() ? sizeMatch.captured(1).toInt() : 0;
-    const int sourceHeight = sizeMatch.hasMatch() ? sizeMatch.captured(2).toInt() : 0;
+    int sourceWidth = sizeMatch.hasMatch() ? sizeMatch.captured(1).toInt() : 0;
+    int sourceHeight = sizeMatch.hasMatch() ? sizeMatch.captured(2).toInt() : 0;
+    const bool autoSize = !sizeMatch.hasMatch();
+    if (autoSize && m_uvcAutoRaster.contains(settings.videoDevice)) {
+        sourceWidth = m_uvcAutoRaster.value(settings.videoDevice).width();
+        sourceHeight = m_uvcAutoRaster.value(settings.videoDevice).height();
+    }
     double aspect = 16.0 / 9.0;
     if (sourceWidth > 0 && sourceHeight > 0) {
         aspect = double(sourceWidth) / sourceHeight;
@@ -1227,9 +1234,14 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     VideoModes::previewSize(sourceHeight > 0 ? sourceHeight : 1080, aspect, &width, &height);
 
     int audioInput = -1;
+    // Auto size: info level, so ffmpeg names the raster it opened
+    // (FrameFeed::sourceRaster); -nostats keeps the progress lines out
     QStringList arguments{QStringLiteral("-nostdin"), QStringLiteral("-hide_banner"),
-                          QStringLiteral("-loglevel"), QStringLiteral("error"),
+                          QStringLiteral("-loglevel"), autoSize ? QStringLiteral("info") : QStringLiteral("error"),
                           QStringLiteral("-fflags"), QStringLiteral("nobuffer")};
+    if (autoSize) {
+        arguments << QStringLiteral("-nostats");
+    }
     arguments << Uvc::inputArguments(Uvc::currentApi(), settings, &audioInput);
     // known raster: scaled to the pane (an SD raster stretched to its display
     // aspect); Auto: fitted in, the rest padded black
@@ -1282,6 +1294,31 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     m_previewConfig = config;
     m_previewFeed = startFeed(QStringLiteral("input"), {attempt}, width, height, 0);
     m_previewDevice = settings.videoDevice;
+    if (autoSize) {
+        // learn the raster the device opened at: a new one reshapes the pane
+        // (no black bars around a 4:3 SD picture), once
+        const QString device = settings.videoDevice;
+        const QSize shaped(sourceWidth, sourceHeight);
+        FrameFeed* const feed = m_previewFeed;
+        connect(m_previewFeed, &FrameFeed::sourceRaster, this, [this, device, shaped, feed](int rasterWidth, int rasterHeight) {
+            const QSize raster(rasterWidth, rasterHeight);
+            if (raster == shaped || !m_previewUvc || m_previewDevice != device) {
+                return;
+            }
+            m_uvcAutoRaster.insert(device, raster);
+            // the window may change the aspect for it and relaunch the
+            // preview itself: then this feed is gone and nothing more is done
+            emit uvcRasterLearned();
+            QTimer::singleShot(0, this, [this, feed] {
+                if (m_previewFeed != feed || !isVideoPreviewActive() || !m_previewUvc || isShellRunning()) {
+                    return;
+                }
+                const VrecordConfig config = m_previewConfig;
+                stopFeed(m_previewFeed);
+                startVideoPreview(config, nullptr);
+            });
+        });
+    }
     emit inputStatus(QStringLiteral("starting (%1) at %2x%3").arg(attempt.label).arg(width).arg(height));
     return true;
 }
@@ -1569,8 +1606,12 @@ bool BackendController::startFileOutput(const VrecordConfig& config, QString* er
     // race: SetInt silently fails while the driver is still stopping a stream)
     stopManagedFileOutputInternal(nullptr);
     QThread::msleep(400);
-    if (!applyVideoOutputConnection(config, errorMessage)) {
+    QString connectorNote;
+    if (!applyVideoOutputConnection(config, errorMessage, &target, &connectorNote)) {
         return false;
+    }
+    if (!connectorNote.isEmpty()) {
+        description += QStringLiteral(", %1").arg(connectorNote);
     }
 
     // the pane shows the file at its display aspect
@@ -2124,9 +2165,11 @@ bool BackendController::seekFileOutput(double seconds, QString* errorMessage) {
 
 // ---------------------------------------------------------------- connectors
 
-bool BackendController::applyVideoOutputConnection(const VrecordConfig& config, QString* errorMessage) const {
+bool BackendController::applyVideoOutputConnection(const VrecordConfig& config, QString* errorMessage, const VideoMode* mode,
+                                                   QString* note) const {
     const QString connection = config.value(QStringLiteral("VIDEO_OUTPUT_CONNECTION_CHOICE")).trimmed();
-    if (connection.isEmpty() || connection == QStringLiteral("Auto")) {
+    const bool autoConnection = connection.isEmpty() || connection == QStringLiteral("Auto");
+    if (autoConnection && (!mode || !mode->isValid() || s_testMode)) {
         return true;
     }
     const QString outputDevice = deviceForOutput(config);
@@ -2136,7 +2179,27 @@ bool BackendController::applyVideoOutputConnection(const VrecordConfig& config, 
         }
         return false;
     }
-    return DeckLinkDiscovery::applyOutputConnection(outputDevice, connection, errorMessage);
+    const bool sd = mode && (mode->formatCode == QStringLiteral("ntsc") || mode->formatCode == QStringLiteral("pal"));
+    if (autoConnection) {
+        // Auto: the connectors follow the standard (an SD signal on the
+        // analog outputs as well). Not fatal: the signal still plays on
+        // whatever the card has on
+        QString applied;
+        QString error;
+        const bool ok = DeckLinkDiscovery::applyOutputConnectionsForMode(outputDevice, sd, mode->height, &applied, &error);
+        if (note) {
+            *note = ok ? QStringLiteral("on %1").arg(applied) : QStringLiteral("connectors unchanged: %1").arg(error);
+        }
+        return true;
+    }
+    if (!DeckLinkDiscovery::applyOutputConnection(outputDevice, connection, errorMessage)) {
+        return false;
+    }
+    if (note && mode && mode->isValid() && !DeckLinkDiscovery::connectionCarriesMode(connection, sd, mode->height)) {
+        *note = QStringLiteral("%1 cannot carry %2 - it plays on the digital outputs only (Auto switches the connectors to the standard)")
+                    .arg(connection, describeMode(mode->formatCode));
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------- test signal
@@ -2305,8 +2368,12 @@ bool BackendController::setTestSignalOutput(const VrecordConfig& config, bool en
         QThread::msleep(400);
     }
 
-    if (!asyncStart && !applyVideoOutputConnection(config, errorMessage)) {
+    QString connectorNote;
+    if (!asyncStart && !applyVideoOutputConnection(config, errorMessage, &signalMode, &connectorNote)) {
         return false;
+    }
+    if (!connectorNote.isEmpty()) {
+        modeNote += (modeNote.isEmpty() ? QString() : QStringLiteral("; ")) + connectorNote;
     }
 
     // no -re: the DeckLink muxer's backpressure paces lavfi to the card clock
@@ -2384,7 +2451,7 @@ bool BackendController::setTestSignalOutput(const VrecordConfig& config, bool en
         if (activeMode == QStringLiteral("ntsc") || activeMode == QStringLiteral("pal")) {
             stopTrackedProcess(pidPath, nullptr);
             QThread::msleep(400);
-            if (!applyVideoOutputConnection(config, errorMessage)) {
+            if (!applyVideoOutputConnection(config, errorMessage, &signalMode)) {
                 return false;
             }
             if (!launchSignal()) {
@@ -2405,7 +2472,8 @@ void BackendController::launchManagedTestSignal(quint64 generation, bool retried
     }
     const PendingTestSignal& job = m_pendingSignal;
     QString error;
-    if (!applyVideoOutputConnection(job.config, &error)) {
+    m_testSignalConnectorNote.clear();
+    if (!applyVideoOutputConnection(job.config, &error, &job.mode, &m_testSignalConnectorNote)) {
         failManagedTestSignal(generation, error);
         return;
     }
@@ -2459,8 +2527,12 @@ void BackendController::verifyManagedTestSignal(quint64 generation, bool retried
         }
     }
     m_testSignalStarting = false;
+    QString notes = job.modeNote;
+    if (!m_testSignalConnectorNote.isEmpty()) {
+        notes += (notes.isEmpty() ? QString() : QStringLiteral("; ")) + m_testSignalConnectorNote;
+    }
     emit outputStatus(QStringLiteral("test signal: %1, %2%3").arg(job.pattern, describeMode(job.mode.formatCode),
-                                                                   job.modeNote.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(job.modeNote)));
+                                                                   notes.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(notes)));
     emit testSignalResult(true, {});
 }
 

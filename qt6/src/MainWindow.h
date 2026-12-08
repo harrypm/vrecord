@@ -80,6 +80,15 @@ private slots:
     // picked by hand is used as it is (STANDARD_ENFORCE_CHOICE)
     bool standardIsAuto() const;
     QString inputStandard() const;
+    // the display aspect for SD (NTSC / PAL): the Aspect choice, or while an
+    // HD input holds it at 16/9 the SD aspect that choice replaced
+    QString sdAspect() const;
+    // whether the input in use is HD: the DeckLink standard, the UVC size
+    // (Auto: not known), DV: SD, audio only: not known; *label names it
+    bool activeInputHd(bool* known, QString* label = nullptr) const;
+    // m_config for the outputs (test signal, file playout): SD is shaped by
+    // sdAspect(), so an SD signal is not drawn 16:9 just because the input is HD
+    VrecordConfig outputConfig() const;
     void updateStandardState();
     // UVC analog input: follow a switch of standard (stop the preview, set
     // the device's standard, size, rate and field order, start it again)
@@ -130,6 +139,8 @@ private:
     void applyCodecConstraints();
     // HD and larger are 16:9 pictures: the aspect follows unless enforced
     void autoAspectForStandard();
+    bool m_lastStandardHd = false;   // autoAspectForStandard: the HD -> SD change
+    bool m_aspectEvaluated = false;  // the first SD / HD input of this run was seen
     void syncConfigFromUi();
     // output Standard list: only the modes the selected output device can play
     void updateOutputStandards();

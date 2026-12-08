@@ -30,6 +30,16 @@ public:
     // deviceName: the ffmpeg/display name stored in the config (model names
     // from older configs still match)
     static bool applyOutputConnection(const QString& deviceName, const QString& connectionName, QString* errorMessage = nullptr);
+    // the output connector "Auto": the connector that carries the mode -
+    // SD: Composite (the driver pairs S-Video with it and keeps HDMI / SDI
+    // on), else S-Video, else Component; HD up to 1080 lines: Component;
+    // larger: a digital output. The first the card takes wins; none: the
+    // card is left as it was. *applied names the connectors now on (as the
+    // card reads them back).
+    static bool applyOutputConnectionsForMode(const QString& deviceName, bool sd, int height, QString* applied,
+                                              QString* errorMessage = nullptr);
+    // whether a connector can carry a mode at all (Composite / S-Video: SD only)
+    static bool connectionCarriesMode(const QString& connectionName, bool sd, int height);
     static QString activeOutputModeFourCC(const QString& deviceName, QString* errorMessage = nullptr);
     // display modes the device can play out, as ffmpeg format codes
     // ('ntsc', 'Hp50', '4k30', ...)

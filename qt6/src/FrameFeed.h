@@ -54,6 +54,9 @@ signals:
     // a DeckLink capture's frames carry (false) or carry again (true) a
     // source: ffmpeg's "No input signal detected" / "Input returned"
     void inputSignal(bool present);
+    // the input's own picture size, from ffmpeg's input stream line (only
+    // with -loglevel info): once per launch
+    void sourceRaster(int width, int height);
     // per-channel audio levels in dBFS (only for commands that meter audio)
     void audioLevels(const QVector<float>& peakDb, const QVector<float>& rmsDb);
 
@@ -82,6 +85,8 @@ private:
     QByteArray m_stderrTail;
     std::deque<QImage> m_delayQueue;
     QByteArray m_stderrLine;          // partial stderr line (worker thread only)
+    bool m_outputSection = false;     // past ffmpeg's "Output #" header (worker thread only)
+    bool m_rasterReported = false;    // sourceRaster sent for this launch (worker thread only)
     QVector<float> m_blockPeak;       // astats block being parsed
     QVector<float> m_blockRms;
 };

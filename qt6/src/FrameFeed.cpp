@@ -124,6 +124,18 @@ void FrameFeed::appendStderr(const QByteArray& data) {
             }
             m_blockPeak.clear();
             m_blockRms.clear();
+        } else if (!m_rasterReported && !m_outputSection && line.startsWith("Stream #0:") && line.contains(": Video: ")) {
+            // "Stream #0:0: Video: rawvideo (UYVY / 0x59565955), uyvy422, 720x576, 25 fps"
+            static const QRegularExpression raster(QStringLiteral("[ ,](\\d{2,5})x(\\d{2,5})[ ,\\[]"));
+            const auto match = raster.match(QString::fromUtf8(line) + QLatin1Char(' '));
+            if (match.hasMatch()) {
+                m_rasterReported = true;
+                emit sourceRaster(match.captured(1).toInt(), match.captured(2).toInt());
+            }
+            messages.append(line).append('\n');
+        } else if (line.startsWith("Output #")) {
+            m_outputSection = true;
+            messages.append(line).append('\n');
         } else if (line.contains("No input signal detected")) {
             emit inputSignal(false);
         } else if (line.contains("- Input returned")) {
@@ -191,6 +203,8 @@ void FrameFeed::run() {
             m_stderrTail.clear();
         }
         m_delayQueue.clear();
+        m_outputSection = false;
+        m_rasterReported = false;
 
         QProcess process;
         Platform::prepareChild(&process);

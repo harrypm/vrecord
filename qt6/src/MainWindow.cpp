@@ -386,6 +386,8 @@ MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
     });
     connect(&m_backend, &BackendController::inputModeDetected, this, &MainWindow::followInputMode);
     connect(&m_backend, &BackendController::inputAspectDetected, this, &MainWindow::onInputAspectDetected);
+    // a UVC device on Auto size showed its raster: SD / HD is known now
+    connect(&m_backend, &BackendController::uvcRasterLearned, this, [this] { updateDerivedState(); });
     connect(&m_backend, &BackendController::testSignalResult, this, [this](bool ok, const QString& message) {
         if (!ok) {
             m_testSignalOutputCheck->blockSignals(true);
@@ -1034,6 +1036,10 @@ void MainWindow::buildUi() {
                                               QStringLiteral("Component"),
                                               QStringLiteral("Composite"),
                                               QStringLiteral("S-Video")});
+    m_videoOutputConnectionCombo->setToolTip(QStringLiteral("Where the test signal and file playout go out.\n"
+                                                            "Auto: the connectors follow the output standard - NTSC / PAL on Composite and\n"
+                                                            "S-Video, HD on Component; HDMI / SDI stay on. A connector picked here is used\n"
+                                                            "as it is (Composite and S-Video cannot carry HD)."));
     m_bitDepthCombo = makeCombo(VrecordOptions::bitDepths());
     m_aspectRatioCombo = makeCombo(VrecordOptions::aspectRatios());
     m_standardStateLabel = new QLabel(this);
@@ -1666,9 +1672,10 @@ void MainWindow::buildUi() {
     m_activityText->setReadOnly(true);
     m_activityText->setMaximumBlockCount(400);
     m_testSignalOutputCheck = makeCheckBox(QStringLiteral("Test signal output"));
+    // SMPTE / EBU side by side per level: quick to switch between
     m_testPatternCombo = makeCombo({QStringLiteral("SMPTE SD Bars (75%)"),
-                                    QStringLiteral("SMPTE SD Bars (100%)"),
                                     QStringLiteral("EBU Bars (75%)"),
+                                    QStringLiteral("SMPTE SD Bars (100%)"),
                                     QStringLiteral("EBU Bars (100%)"),
                                     QStringLiteral("SMPTE RP 219 \"HDTV\" Bars (75%)"),
                                     QStringLiteral("SMPTE RP 219 \"UHDTV\" Bars (75%, BT.2020)"),
@@ -2206,7 +2213,7 @@ void MainWindow::buildUi() {
             return;
         }
         QString errorMessage;
-        if (!m_backend.restartFileOutput(m_config, &errorMessage)) {
+        if (!m_backend.restartFileOutput(outputConfig(), &errorMessage)) {
             showError(errorMessage);
         }
         updatePreviewButton();
@@ -2331,7 +2338,15 @@ void MainWindow::buildUi() {
         updateStandardState();
         restartPreviewIfRunning();
     });
-    connect(m_aspectRatioCombo, &QComboBox::activated, this, [restartPreviewIfRunning](int) { restartPreviewIfRunning(); });
+    connect(m_aspectRatioCombo, &QComboBox::activated, this, [this, restartPreviewIfRunning](int) {
+        // picked by hand for an SD input: that is the SD aspect from now on
+        // (an anamorphic 16:9 tape), also after an HD input and a restart
+        bool known = true;
+        if (!m_enforceAspectCheck->isChecked() && !activeInputHd(&known) && known) {
+            QSettings().setValue(QStringLiteral("decklink/sdAspect"), m_aspectRatioCombo->currentText());
+        }
+        restartPreviewIfRunning();
+    });
     connect(m_enforceAspectCheck, &QCheckBox::clicked, this, [this](bool on) {
         appendActivity(on ? QStringLiteral("Aspect ratio enforced: %1").arg(m_aspectRatioCombo->currentText())
                           : QStringLiteral("Aspect ratio follows the input (HD: 16/9, PAL: WSS)"));
@@ -3181,14 +3196,116 @@ void MainWindow::onInputAspectDetected(const QString& aspect, const QString& det
     }
 }
 
+// HD is 16:9: an HD input sets the display aspect to 16/9 (the shell flags an
+// HD recording 4/3 otherwise) and remembers the SD aspect it replaced. An SD
+// input gets the SD aspect back - after an HD input, and for the first SD
+// input of a run (a 16/9 left by an HD input of an earlier run) - which is
+// 4/3 unless one was picked by hand for SD (an SD signal says 16:9 only
+// through PAL WSS, which sets it itself). Before, the 16/9 stayed: every SD
+// input, test signal and playout after an HD input was shaped 16:9.
+// Enforced: left alone.
 void MainWindow::autoAspectForStandard() {
-    if (m_enforceAspectCheck->isChecked() || !VrecordOptions::isHdStandard(inputStandard())
-        || m_aspectRatioCombo->currentText() == QStringLiteral("16/9")) {
+    if (!m_configLoaded) {
+        return;   // the widgets hold defaults, not the saved input / aspect yet
+    }
+    bool known = true;
+    QString input;
+    const bool hd = activeInputHd(&known, &input);
+    if (!known) {
+        return;   // nothing to follow (UVC Auto size, audio only)
+    }
+    const bool first = !m_aspectEvaluated;
+    m_aspectEvaluated = true;
+    const bool wasHd = m_lastStandardHd;
+    m_lastStandardHd = hd;
+    if (m_enforceAspectCheck->isChecked()) {
         return;
     }
-    const QString previous = m_aspectRatioCombo->currentText();
-    setChoice(m_aspectRatioCombo, QStringLiteral("16/9"), previous);
-    appendActivity(QStringLiteral("Display aspect ratio set to 16/9 for %1 (was %2)").arg(inputStandard(), previous));
+    const QString current = m_aspectRatioCombo->currentText();
+    if (hd) {
+        if (current != QStringLiteral("16/9")) {
+            QSettings().setValue(QStringLiteral("decklink/sdAspect"), current);
+            setChoice(m_aspectRatioCombo, QStringLiteral("16/9"), current);
+            appendActivity(QStringLiteral("Display aspect ratio set to 16/9 for %1 (was %2)").arg(input, current));
+        }
+        return;
+    }
+    if (!wasHd && !first) {
+        return;   // only on the change from HD: an SD choice made in this run stays
+    }
+    const QString sd = QSettings().value(QStringLiteral("decklink/sdAspect"), QStringLiteral("4/3")).toString();
+    if (sd == current) {
+        return;
+    }
+    setChoice(m_aspectRatioCombo, sd, current);
+    appendActivity(QStringLiteral("Display aspect ratio %1 for %2 (was %3%4)").arg(sd, input, current, wasHd ? QStringLiteral(" for HD") : QString()));
+    // the preview pane is shaped by the aspect (and a relaunch for the new
+    // input mode would use the settings it started with): relaunch it
+    QTimer::singleShot(0, this, [this] {
+        if (m_backend.isVideoPreviewActive() && !m_backend.isShellRunning()) {
+            m_backend.stopVideoPreview();
+            startPreviewQuietly();
+        }
+    });
+}
+
+bool MainWindow::activeInputHd(bool* known, QString* label) const {
+    *known = true;
+    const QString input = currentRadioValue();
+    if (input == QStringLiteral("3")) {
+        // UVC: the shell flags an SD raster (720 / 704 x 480 / 486 / 576)
+        // with the Aspect choice, so a DeckLink HD input must not leave it 16/9
+        static const QRegularExpression size(QStringLiteral("^(\\d+)x(\\d+)$"));
+        const QString chosen = m_uvcSizeCombo ? m_uvcSizeCombo->currentText() : QString();
+        const auto match = size.match(chosen);
+        if (label) {
+            *label = QStringLiteral("UVC %1").arg(chosen);
+        }
+        if (!match.hasMatch()) {
+            // Auto: the raster the device opened at, once the preview saw it
+            const QSize opened = m_backend.uvcAutoRaster(m_uvcVideoCombo ? m_uvcVideoCombo->currentData().toString() : QString());
+            if (opened.isValid()) {
+                if (label) {
+                    *label = QStringLiteral("UVC Auto (%1x%2)").arg(opened.width()).arg(opened.height());
+                }
+                return opened.height() > 576;
+            }
+            *known = false;
+            return m_lastStandardHd;
+        }
+        return match.captured(2).toInt() > 576;
+    }
+    if (input == QStringLiteral("1")) {
+        if (label) {
+            *label = QStringLiteral("DV");
+        }
+        return false;
+    }
+    if (input == QStringLiteral("2")) {
+        *known = false;   // audio only: no picture
+        return m_lastStandardHd;
+    }
+    if (label) {
+        *label = inputStandard();
+    }
+    return VrecordOptions::isHdStandard(inputStandard());
+}
+
+QString MainWindow::sdAspect() const {
+    // an SD input: the Aspect choice as it stands (also a WSS 16:9); an HD
+    // input or one not known yet (UVC Auto size, audio only): the SD aspect
+    // remembered for SD, not a 16/9 the Aspect box may still hold for HD
+    bool known = true;
+    if (!activeInputHd(&known) && known) {
+        return m_aspectRatioCombo->currentText();
+    }
+    return QSettings().value(QStringLiteral("decklink/sdAspect"), QStringLiteral("4/3")).toString();
+}
+
+VrecordConfig MainWindow::outputConfig() const {
+    VrecordConfig config = m_config;
+    config.setValue(QStringLiteral("ASPECT_RATIO_CHOICE"), sdAspect());
+    return config;
 }
 
 void MainWindow::applyCodecConstraints() {
@@ -3297,7 +3414,7 @@ void MainWindow::startAudioCheck() {
 void MainWindow::startFileOutput() {
     syncConfigFromUi();
     QString errorMessage;
-    if (!m_backend.startFileOutput(m_config, &errorMessage)) {
+    if (!m_backend.startFileOutput(outputConfig(), &errorMessage)) {
         showError(errorMessage);
         return;
     }
@@ -3324,7 +3441,7 @@ void MainWindow::setTestSignalOutput() {
     syncConfigFromUi();
     QString errorMessage;
     const bool enabled = m_testSignalOutputCheck->isChecked();
-    if (!m_backend.setTestSignalOutput(m_config, enabled, &errorMessage)) {
+    if (!m_backend.setTestSignalOutput(outputConfig(), enabled, &errorMessage)) {
         m_testSignalOutputCheck->blockSignals(true);
         m_testSignalOutputCheck->setChecked(!enabled);
         m_testSignalOutputCheck->blockSignals(false);
@@ -3356,13 +3473,18 @@ void MainWindow::togglePreview() {
         showError(errorMessage);
         return;
     }
-    // the preview takes the card: the output side is now idle
-    if (m_testSignalOutputCheck->isChecked()) {
+    // only a half-duplex card gives its output up for the preview (the
+    // backend stopped the generator / playout then). A full-duplex card
+    // (Intensity Pro 4K) and a UVC device leave the test signal running: its
+    // tick and the output pane stay
+    if (m_testSignalOutputCheck->isChecked() && !m_backend.isManagedTestSignalActive()) {
         m_testSignalOutputCheck->blockSignals(true);
         m_testSignalOutputCheck->setChecked(false);
         m_testSignalOutputCheck->blockSignals(false);
     }
-    m_outputView->clearFrame(QStringLiteral("No hardware output running"));
+    if (!m_backend.isManagedTestSignalActive() && !m_backend.isFileOutputActive()) {
+        m_outputView->clearFrame(QStringLiteral("No hardware output running"));
+    }
     updatePreviewButton();
     statusBar()->showMessage(QStringLiteral("Live input preview starting"), 3000);
 }
@@ -3531,14 +3653,21 @@ void MainWindow::updateTransportUi() {
 void MainWindow::applyVideoOutputConnection() {
     syncConfigFromUi();
     QString errorMessage;
-    if (!m_backend.applyVideoOutputConnection(m_config, &errorMessage)) {
+    QString note;
+    // the mode the outputs go out in (the test signal's: Output Standard, or
+    // on Auto the pattern's / capture standard): Auto switches the connectors
+    // that can carry it on
+    const VrecordConfig config = outputConfig();
+    const VideoMode mode = m_backend.outputModeForTestSignal(config);
+    if (!m_backend.applyVideoOutputConnection(config, &errorMessage, &mode, &note)) {
         showError(errorMessage);
         return;
     }
-    statusBar()->showMessage(m_videoOutputConnectionCombo->currentText() == QStringLiteral("Auto")
-                                 ? QStringLiteral("Video output connector: Auto (SDK selection untouched)")
-                                 : QStringLiteral("Video output connector: %1 (SDK verified)").arg(m_videoOutputConnectionCombo->currentText()),
-                             3000);
+    const QString text = QStringLiteral("Video output connector: %1%2")
+                             .arg(m_videoOutputConnectionCombo->currentText(), note.isEmpty() ? QStringLiteral(" (SDK verified)")
+                                                                                              : QStringLiteral(" - %1").arg(note));
+    appendActivity(text);
+    statusBar()->showMessage(text, 6000);
 }
 
 // --screenshots <folder>: one PNG per main tab, for release notes and docs.
@@ -4037,6 +4166,80 @@ QStringList MainWindow::runSelfTest() {
             check(QStringLiteral("Standard: Auto follows the input, a standard picked by hand stays"), followed && held,
                   QStringLiteral("Auto followed PAL: %1; NTSC by hand kept: %2").arg(followed ? QStringLiteral("yes") : QStringLiteral("no"),
                                                                                     held ? QStringLiteral("yes") : QStringLiteral("no")));
+        }
+        {
+            // Aspect: an HD input sets 16/9 and the SD aspect comes back when
+            // the input is SD again (it used to stay 16/9, so every SD input,
+            // test signal and playout after an HD input was shaped 16:9); an
+            // SD output uses the SD aspect while the input is HD
+            const int savedIndex = m_standardCombo->currentIndex();
+            const QString savedAuto = m_autoStandard;
+            const QString savedAspect = m_aspectRatioCombo->currentText();
+            const bool savedEnforce = m_enforceAspectCheck->isChecked();
+            const QVariant savedSd = QSettings().value(QStringLiteral("decklink/sdAspect"));
+            const QString savedInput = currentRadioValue();
+            const int savedUvcSize = m_uvcSizeCombo->currentIndex();
+            m_enforceAspectCheck->setChecked(false);
+            m_inputChoiceRadios.value(QStringLiteral("0"))->setChecked(true);
+            m_standardCombo->setCurrentIndex(m_standardCombo->findText(QStringLiteral("Auto")));
+            followInputMode(QStringLiteral("pal"));
+            setChoice(m_aspectRatioCombo, QStringLiteral("4/3"), QStringLiteral("4/3"));
+            updateDerivedState();
+            followInputMode(QStringLiteral("Hi50"));
+            const QString hdAspect = m_aspectRatioCombo->currentText();
+            const QString outputAspect = outputConfig().value(QStringLiteral("ASPECT_RATIO_CHOICE"));
+            // a UVC SD size after the HD DeckLink input: SD again (the shell
+            // flags a 720x480 UVC recording with this aspect)
+            if (m_uvcSizeCombo->findText(QStringLiteral("720x480")) < 0) {
+                m_uvcSizeCombo->addItem(QStringLiteral("720x480"));
+            }
+            m_uvcSizeCombo->setCurrentIndex(m_uvcSizeCombo->findText(QStringLiteral("720x480")));
+            m_inputChoiceRadios.value(QStringLiteral("3"))->setChecked(true);
+            updateDerivedState();
+            const QString uvcSdAspect = m_aspectRatioCombo->currentText();
+            m_inputChoiceRadios.value(QStringLiteral("0"))->setChecked(true);
+            updateDerivedState();
+            const QString hdAgain = m_aspectRatioCombo->currentText();
+            m_uvcSizeCombo->setCurrentIndex(savedUvcSize);
+            followInputMode(QStringLiteral("pal"));
+            const QString sdAspectBack = m_aspectRatioCombo->currentText();
+            // a run that starts on an SD input with a 16/9 left by an HD
+            // input of an earlier run: back to the SD aspect (4/3 here)
+            setChoice(m_aspectRatioCombo, QStringLiteral("16/9"), QStringLiteral("16/9"));
+            m_aspectEvaluated = false;
+            updateDerivedState();
+            const QString staleFixed = m_aspectRatioCombo->currentText();
+            // 16/9 picked by hand for SD (an anamorphic tape) stays, also in
+            // the next run
+            setChoice(m_aspectRatioCombo, QStringLiteral("16/9"), QStringLiteral("16/9"));
+            emit m_aspectRatioCombo->activated(m_aspectRatioCombo->currentIndex());
+            m_aspectEvaluated = false;
+            updateDerivedState();
+            const QString pickedKept = m_aspectRatioCombo->currentText();
+            if (QRadioButton* radio = m_inputChoiceRadios.value(savedInput)) {
+                radio->setChecked(true);
+            }
+            // put everything back as it was
+            if (savedSd.isValid()) {
+                QSettings().setValue(QStringLiteral("decklink/sdAspect"), savedSd);
+            } else {
+                QSettings().remove(QStringLiteral("decklink/sdAspect"));
+            }
+            m_enforceAspectCheck->setChecked(savedEnforce);
+            m_autoStandard = savedAuto;
+            m_standardCombo->setCurrentIndex(savedIndex);
+            setChoice(m_aspectRatioCombo, savedAspect, savedAspect);
+            bool inputKnown = true;
+            m_lastStandardHd = activeInputHd(&inputKnown);
+            updateStandardState();
+            syncConfigFromUi();
+            check(QStringLiteral("Aspect: an HD input sets 16/9, SD outputs keep the SD aspect, an SD input (DeckLink or UVC) restores it"),
+                  hdAspect == QStringLiteral("16/9") && outputAspect == QStringLiteral("4/3") && uvcSdAspect == QStringLiteral("4/3")
+                      && hdAgain == QStringLiteral("16/9") && sdAspectBack == QStringLiteral("4/3") && staleFixed == QStringLiteral("4/3")
+                      && pickedKept == QStringLiteral("16/9"),
+                  QStringLiteral("PAL 4/3 -> 1080i50: %1 (SD output %2) -> UVC 720x480: %3 -> 1080i50: %4 -> PAL: %5; "
+                                 "new run on SD with a stale 16/9: %6; 16/9 picked for SD, next run: %7")
+                      .arg(hdAspect, outputAspect, uvcSdAspect, hdAgain, sdAspectBack, staleFixed, pickedKept));
         }
         {
             // a failed session is reported by its cause, not by the shell's closing lines

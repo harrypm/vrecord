@@ -1184,7 +1184,18 @@ int MainWindow::cliCommand(const QStringList& command, QJsonObject* step) {
         return finish(checks.ok ? 0 : 1);
     }
     if (name == QLatin1String("apply-connector")) {
+        const qsizetype before = m_activityText ? m_activityText->toPlainText().size() : 0;
         applyVideoOutputConnection();
+        // what the card now has on (Auto: the connector for the output standard)
+        if (m_activityText) {
+            const QStringList lines = m_activityText->toPlainText().mid(before).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            for (const QString& line : lines) {
+                if (line.contains(QStringLiteral("Video output connector"))) {
+                    out(QStringLiteral("  %1").arg(line));
+                    step->insert(QStringLiteral("connector"), line);
+                }
+            }
+        }
         return finish(m_cliErrors.isEmpty() ? 0 : 1);
     }
     if (name == QLatin1String("deck")) {

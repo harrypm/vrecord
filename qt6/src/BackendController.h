@@ -5,11 +5,13 @@
 #include "VideoModes.h"
 #include "VrecordConfig.h"
 
+#include <QHash>
 #include <QImage>
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QSize>
 #include <QVector>
 #include <QString>
 
@@ -70,7 +72,19 @@ public:
     bool setTestSignalOutput(const VrecordConfig& config, bool enabled, QString* errorMessage = nullptr);
     // cheap (no PID-file / tasklist check): safe to call per frame
     bool isManagedTestSignalRunning() const { return m_testSignalFeed && m_testSignalFeed->isRunning(); }
-    bool applyVideoOutputConnection(const VrecordConfig& config, QString* errorMessage = nullptr) const;
+    // running, or still in its settle / launch steps
+    bool isManagedTestSignalActive() const { return m_testSignalStarting || isManagedTestSignalRunning(); }
+    // UVC Auto size: the raster the device opened at (invalid: not seen yet)
+    QSize uvcAutoRaster(const QString& device) const { return m_uvcAutoRaster.value(device); }
+    // mode (the output mode about to play): with the connector on Auto, the
+    // connectors that can carry it are switched on (SD: analog Composite /
+    // S-Video too); *note says which, or that a chosen connector cannot
+    // carry the mode. Without a mode, Auto leaves the card as it is.
+    bool applyVideoOutputConnection(const VrecordConfig& config, QString* errorMessage = nullptr, const VideoMode* mode = nullptr,
+                                    QString* note = nullptr) const;
+    // the standard the test signal goes out in (Output Standard; Auto: the
+    // pattern's own, else the capture Standard)
+    VideoMode outputModeForTestSignal(const VrecordConfig& config) const;
 
     // managed file playout transport (pause holds the card on the exact frame)
     bool togglePauseFileOutput();
@@ -116,6 +130,9 @@ signals:
     // the live PAL input carries widescreen signalling (WSS): "16/9" or
     // "4/3" (steady for a few reads), with the WSS group in words
     void inputAspectDetected(const QString& aspect, const QString& detail);
+    // a UVC device on Auto size opened at a raster not seen before (SD / HD
+    // is known now: the display aspect may follow)
+    void uvcRasterLearned();
     // UVC preview of an SD raster: the field order the picture shows (idet
     // single-frame votes): "tff", "bff" or "prog", once it is clear
     void uvcFieldOrderDetected(const QString& order, const QString& detail);
@@ -177,7 +194,6 @@ private:
     bool deviceIsFullDuplex(const QString& device) const;
     void claimOutputFromPreview(const QString& outputDevice);
     void releaseOutputClaim();
-    VideoMode outputModeForTestSignal(const VrecordConfig& config) const;
     VideoMode cardModeForTestSignal(const VrecordConfig& config, const QString& pattern, const QString& device, QString* note) const;
     VideoMode cardModeFor(const VideoMode& wanted, const QString& device, QString* note) const;
 
@@ -238,6 +254,8 @@ private:
         bool requestedHD = false;
     };
     PendingTestSignal m_pendingSignal;
+    QString m_testSignalConnectorNote;   // which connectors the running test signal is on
+    QHash<QString, QSize> m_uvcAutoRaster;   // UVC Auto size: the raster each device opened at
     quint64 m_testSignalGeneration = 0;   // bumped by every stop: cancels pending steps
     bool m_testSignalStarting = false;
     bool m_orphansSwept = false;
