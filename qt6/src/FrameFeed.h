@@ -57,6 +57,10 @@ signals:
     // the input's own picture size, from ffmpeg's input stream line (only
     // with -loglevel info): once per launch
     void sourceRaster(int width, int height);
+    // the running input changed its picture size and ffmpeg follows it
+    // (dshow allow_format_change: "video format change: 720x576"); the
+    // output is scaled as before, so the feed runs on
+    void sourceFormatChanged(int width, int height);
     // per-channel audio levels in dBFS (only for commands that meter audio)
     void audioLevels(const QVector<float>& peakDb, const QVector<float>& rmsDb);
 

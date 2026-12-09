@@ -74,8 +74,9 @@ public:
     bool isManagedTestSignalRunning() const { return m_testSignalFeed && m_testSignalFeed->isRunning(); }
     // running, or still in its settle / launch steps
     bool isManagedTestSignalActive() const { return m_testSignalStarting || isManagedTestSignalRunning(); }
-    // UVC Auto size: the raster the device opened at (invalid: not seen yet)
-    QSize uvcAutoRaster(const QString& device) const { return m_uvcAutoRaster.value(device); }
+    // UVC Auto size: the raster the device opened at, this run or an earlier
+    // one (invalid: not seen yet)
+    QSize uvcAutoRaster(const QString& device) const;
     // mode (the output mode about to play): with the connector on Auto, the
     // connectors that can carry it are switched on (SD: analog Composite /
     // S-Video too); *note says which, or that a chosen connector cannot
@@ -111,8 +112,18 @@ public:
     static Uvc::Settings uvcSettings(const VrecordConfig& config);
     bool stopVideoPreview();
     bool isVideoPreviewActive() const;
+    // the running preview has shown a frame (one (re)starting has not yet)
+    bool isVideoPreviewStreaming() const;
+    // counts preview starts: a deferred check sees whether it was restarted
+    quint64 previewGeneration() const { return m_previewGeneration; }
     // the running preview also drives the card output (relay)
     bool isPreviewRelaying() const { return isVideoPreviewActive() && m_previewRelaying; }
+    // the running UVC preview follows a device that changes its frame size
+    // while it runs (the GV-USB2 switching PAL/NTSC): it runs on through the
+    // change, nothing restarts it (ffmpeg-ma's dshow allow_format_change)
+    bool isPreviewFollowingFormat() const { return isVideoPreviewActive() && m_previewUvc && m_previewFollowsFormat; }
+    // the bundled ffmpeg's dshow input has this option (asked once per ffmpeg)
+    bool ffmpegHasDshowOption(const QString& option) const;
 
     static QString deviceForOutput(const VrecordConfig& config);
 
@@ -212,6 +223,8 @@ private:
     QString m_lastReportedInputMode;
     bool m_previewEnforced = false;   // STANDARD_ENFORCE_CHOICE: no autodetect / relaunch
     bool m_previewUvc = false;        // the preview reads a UVC device, not the card
+    bool m_previewFollowsFormat = false;   // isPreviewFollowingFormat()
+    quint64 m_previewGeneration = 0;  // previewGeneration()
     // WSS rows: the preview pipe carries the input's first 2 lines at full
     // width under the picture (PAL only); stripped before display
     int m_previewWssRows = 0;
@@ -256,6 +269,7 @@ private:
     PendingTestSignal m_pendingSignal;
     QString m_testSignalConnectorNote;   // which connectors the running test signal is on
     QHash<QString, QSize> m_uvcAutoRaster;   // UVC Auto size: the raster each device opened at
+    static QString uvcRasterKey(QString device);   // its QSettings key
     quint64 m_testSignalGeneration = 0;   // bumped by every stop: cancels pending steps
     bool m_testSignalStarting = false;
     bool m_orphansSwept = false;

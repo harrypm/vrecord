@@ -1,0 +1,143 @@
+dshow: allow_format_change - follow a capture filter's frame size change
+
+An analog capture device can change its frame size while it runs: the
+GV-USB2 DirectShow driver switches between PAL (720x576) and NTSC (720x480)
+when the source does. DirectShow does this as a dynamic format change: the
+filter asks the downstream pin with IPin::QueryAccept and, on S_OK, attaches
+the new media type to the first sample in it. The dshow input refused every
+such change (QueryAccept returned S_FALSE), so the driver had to end the
+stream and the application to reopen it (VrecordQt6's preview: ~3.5 s of
+black per change).
+
+With the new option allow_format_change (default off) QueryAccept takes a
+video type of the same subtype in a video info header; the sample that
+carries the new type sets the stream's new size, and the next packet takes
+it to the decoder as AV_PKT_DATA_PARAM_CHANGE side data (rawvideo accepts
+it; ffmpeg reconfigures its filter graph). A command that scales to a fixed
+size (a preview) runs on through the change. Logged at info level:
+"video format change: 720x576". Tested 2026-12-09 on a GV-USB2: three
+switches in one 38 s capture, audio continuous.
+
+--- a/libavdevice/dshow_capture.h
++++ b/libavdevice/dshow_capture.h
+@@ -318,6 +318,7 @@
+     char *video_filter_load_file;
+     char *video_filter_save_file;
+     int   use_video_device_timestamps;
++    int   allow_format_change;
+ 
+     IBaseFilter *device_filter[2];
+     IPin        *device_pin[2];
+@@ -348,6 +349,13 @@
+     int sample_rate;
+     int sample_size;
+     int channels;
++
++    /* a running capture filter's new video size (dynamic format change,
++     * allow_format_change), from the sample that carried the new media
++     * type: the next video packet takes it to the decoder as PARAM_CHANGE
++     * side data. Under mutex. */
++    int format_change_width;
++    int format_change_height;
+ };
+ 
+ /*****************************************************************************
+--- a/libavdevice/dshow.c
++++ b/libavdevice/dshow.c
+@@ -20,6 +20,7 @@
+  */
+ 
+ #include "dshow_capture.h"
++#include "libavutil/intreadwrite.h"
+ #include "libavutil/parseutils.h"
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/opt.h"
+@@ -376,6 +377,18 @@
+     pktl_next->pkt.pts = time;
+     memcpy(pktl_next->pkt.data, buf, buf_size);
+ 
++    /* the capture filter changed the video size (allow_format_change):
++     * the decoder takes the new size from this packet on */
++    if (devtype == VideoDevice && ctx->format_change_width > 0 && ctx->format_change_height > 0) {
++        uint8_t *sd = av_packet_new_side_data(&pktl_next->pkt, AV_PKT_DATA_PARAM_CHANGE, 12);
++        if (sd) {
++            AV_WL32(sd,     AV_SIDE_DATA_PARAM_CHANGE_DIMENSIONS);
++            AV_WL32(sd + 4, ctx->format_change_width);
++            AV_WL32(sd + 8, ctx->format_change_height);
++            ctx->format_change_width = ctx->format_change_height = 0;
++        }
++    }
++
+     for(ppktl = &ctx->pktl ; *ppktl ; ppktl = &(*ppktl)->next);
+     *ppktl = pktl_next;
+     ctx->curbufsize[index] += buf_size;
+@@ -1928,6 +1941,7 @@
+     { "video_device_load", "load video capture filter device (and properties) from file", OFFSET(video_filter_load_file), AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, DEC },
+     { "video_device_save", "save video capture filter device (and properties) to file", OFFSET(video_filter_save_file), AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, DEC },
+     { "use_video_device_timestamps", "use device instead of wallclock timestamps for video frames", OFFSET(use_video_device_timestamps), AV_OPT_TYPE_BOOL, {.i64 = 1}, 0, 1, DEC },
++    { "allow_format_change", "accept a change of the video frame size from the running capture filter (dynamic format change, e.g. an analog device following PAL/NTSC); the decoder gets the new size", OFFSET(allow_format_change), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, DEC },
+     { NULL },
+ };
+ 
+--- a/libavdevice/dshow_pin.c
++++ b/libavdevice/dshow_pin.c
+@@ -137,7 +137,19 @@
+ }
+ long WINAPI ff_dshow_pin_QueryAccept(DShowPin *this, const AM_MEDIA_TYPE *type)
+ {
++    AVFormatContext *s = this->filter ? this->filter->priv_data : NULL;
++    struct dshow_ctx *ctx = s ? s->priv_data : NULL;
+     dshowdebug("ff_dshow_pin_QueryAccept(%p)\n", this);
++    /* A running capture filter asks before it changes the format (dynamic
++     * format change). With allow_format_change a video frame size change is
++     * taken: the same subtype in a video info header; the sample that
++     * carries the new type sets the decoder's new size. */
++    if (ctx && ctx->allow_format_change && this->filter->type == VideoDevice && type &&
++        IsEqualGUID(&type->majortype, &MEDIATYPE_Video) &&
++        IsEqualGUID(&type->subtype, &this->type.subtype) && type->pbFormat &&
++        ((IsEqualGUID(&type->formattype, &FORMAT_VideoInfo) && type->cbFormat >= sizeof(VIDEOINFOHEADER)) ||
++         (IsEqualGUID(&type->formattype, &FORMAT_VideoInfo2) && type->cbFormat >= sizeof(VIDEOINFOHEADER2))))
++        return S_OK;
+     return S_FALSE;
+ }
+ long WINAPI ff_dshow_pin_EnumMediaTypes(DShowPin *this, IEnumMediaTypes **enumtypes)
+@@ -348,6 +360,39 @@
+     IMediaSample_GetPointer(sample, &buf);
+     index = pin->filter->stream_index;
+ 
++    /* the first sample in a new format (a change QueryAccept took) */
++    if (devtype == VideoDevice && ctx->allow_format_change) {
++        AM_MEDIA_TYPE *type = NULL;
++        if (IMediaSample_GetMediaType(sample, &type) == S_OK && type) {
++            LONG width = 0, height = 0;
++            if (IsEqualGUID(&type->formattype, &FORMAT_VideoInfo) && type->pbFormat &&
++                type->cbFormat >= sizeof(VIDEOINFOHEADER)) {
++                VIDEOINFOHEADER *v = (void *) type->pbFormat;
++                width  = v->bmiHeader.biWidth;
++                height = v->bmiHeader.biHeight;
++            } else if (IsEqualGUID(&type->formattype, &FORMAT_VideoInfo2) && type->pbFormat &&
++                       type->cbFormat >= sizeof(VIDEOINFOHEADER2)) {
++                VIDEOINFOHEADER2 *v = (void *) type->pbFormat;
++                width  = v->bmiHeader.biWidth;
++                height = v->bmiHeader.biHeight;
++            }
++            if (height < 0)
++                height = -height;
++            if (width > 0 && height > 0) {
++                av_log(s, AV_LOG_INFO, "video format change: %ldx%ld\n", (long) width, (long) height);
++                WaitForSingleObject(ctx->mutex, INFINITE);
++                ctx->format_change_width  = width;
++                ctx->format_change_height = height;
++                ReleaseMutex(ctx->mutex);
++            }
++            if (type->cbFormat && type->pbFormat)
++                CoTaskMemFree(type->pbFormat);
++            if (type->pUnk)
++                IUnknown_Release(type->pUnk);
++            CoTaskMemFree(type);
++        }
++    }
++
+     av_log(s, AV_LOG_VERBOSE, "passing through packet of type %s size %8d "
+         "timestamp %"PRId64" orig timestamp %"PRId64" graph timestamp %"PRId64" diff %"PRId64" %s\n",
+         devtypename, buf_size, chosentime, sampletime, graphtime, graphtime - sampletime, ctx->device_name[devtype]);

@@ -121,6 +121,10 @@ target_link_libraries(VrecordQt6 PRIVATE
   Qt6::Network
   decklink_dispatch
 )
+if(WIN32)
+  # the UVC panel's DirectShow controls (IAMVideoProcAmp, IAMAnalogVideoDecoder)
+  target_link_libraries(VrecordQt6 PRIVATE strmiids)
+endif()
 
 if(APPLE)
   set_target_properties(VrecordQt6 PROPERTIES

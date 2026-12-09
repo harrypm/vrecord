@@ -1102,8 +1102,10 @@ int MainWindow::cliCommand(const QStringList& command, QJsonObject* step) {
         }
         int frames = 0;
         QString mode;
+        QString lastStatus;   // why there were none: the window's "Input preview ..." line
         const auto counted = connect(&m_backend, &BackendController::inputFrame, this, [&frames](const QImage&) { ++frames; });
         const auto modes = connect(&m_backend, &BackendController::inputModeDetected, this, [&mode](const QString& code) { mode = code; });
+        const auto statuses = connect(&m_backend, &BackendController::inputStatus, this, [&lastStatus](const QString& text) { lastStatus = text; });
         if (!m_backend.isVideoPreviewActive()) {
             togglePreview();
         }
@@ -1113,8 +1115,16 @@ int MainWindow::cliCommand(const QStringList& command, QJsonObject* step) {
         }
         disconnect(counted);
         disconnect(modes);
+        disconnect(statuses);
         Checks checks;
-        checks.add(QStringLiteral("preview frames"), frames > 0, QStringLiteral("%1 frames%2").arg(frames).arg(mode.isEmpty() ? QString() : QStringLiteral(", input %1").arg(mode)));
+        checks.add(QStringLiteral("preview frames"), frames > 0,
+                   QStringLiteral("%1 frames%2%3")
+                       .arg(frames)
+                       .arg(mode.isEmpty() ? QString() : QStringLiteral(", input %1").arg(mode))
+                       .arg(frames > 0 || lastStatus.isEmpty() ? QString() : QStringLiteral(" - input preview %1").arg(lastStatus)));
+        if (frames == 0 && !lastStatus.isEmpty()) {
+            step->insert(QStringLiteral("status"), lastStatus);
+        }
         checks.add(QStringLiteral("input signal"), !m_inputSignalMissing,
                    m_inputSignalMissing ? QStringLiteral("the card reports no signal on its input") : QStringLiteral("no loss reported"));
         step->insert(QStringLiteral("frames"), frames);

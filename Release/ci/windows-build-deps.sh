@@ -52,7 +52,7 @@ fi
 # ---------------------------------------------------------------- ffmpeg-ma
 # FFmpeg 9.0.1 + MediaArea's ffmpeg-ma patch set (pinned commit, as the
 # mediaarea/homebrew-mediaarea formula) + vrecord's patches (0100 Windows
-# DeckLink IID, 0101 dshow close deadlock),
+# DeckLink IID, 0101 dshow close deadlock, 0102 dshow allow_format_change),
 # built with decklink + drawtext (Release/build-ffmpeg-windows.sh flags)
 if [[ ! -x "$B/ffmpeg-install/bin/ffmpeg.exe" ]] ; then
     step "ffmpeg-ma"

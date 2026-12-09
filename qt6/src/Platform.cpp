@@ -1,4 +1,5 @@
 #include "Platform.h"
+#include "UvcCapture.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -11,6 +12,7 @@
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#include <tlhelp32.h>
 #else
 #include <cerrno>
 #include <csignal>
@@ -491,3 +493,106 @@ QString gpuFrameFormat() {
 }
 
 }  // namespace Platform
+
+// ---------------------------------------------------------------- Uvc::deviceHolder
+// (declared in UvcCapture.h; here because it is OS code, and the test
+// programs that link BackendController link this file, not the widgets)
+
+#ifdef Q_OS_WIN
+namespace {
+// "ffmpeg-ma.exe (PID 52848)"; with when it started (FILETIME as an
+// integer, 0 when unknown) for the parent check
+QString processLabel(DWORD pid, quint64* created = nullptr) {
+    QString name;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (process) {
+        wchar_t path[MAX_PATH];
+        DWORD length = MAX_PATH;
+        if (QueryFullProcessImageNameW(process, 0, path, &length)) {
+            name = QFileInfo(QString::fromWCharArray(path, int(length))).fileName();
+        }
+        FILETIME start{}, end{}, kernel{}, user{};
+        if (created && GetProcessTimes(process, &start, &end, &kernel, &user)) {
+            *created = (quint64(start.dwHighDateTime) << 32) | start.dwLowDateTime;
+        }
+        CloseHandle(process);
+    }
+    return name.isEmpty() ? QStringLiteral("PID %1").arg(pid) : QStringLiteral("%1 (PID %2)").arg(name).arg(pid);
+}
+
+DWORD parentProcess(DWORD pid) {
+    DWORD parent = 0;
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+        if (entry.th32ProcessID == pid) {
+            parent = entry.th32ParentProcessID;
+            break;
+        }
+    }
+    CloseHandle(snapshot);
+    return parent;
+}
+}  // namespace
+#endif
+
+QString Uvc::deviceHolder(const QString& device) {
+#ifdef Q_OS_WIN
+    if (!device.trimmed().startsWith(QStringLiteral("GV-USB2"), Qt::CaseInsensitive)) {
+        return {};
+    }
+    // the driver's SignalStatus (GV-USB2-Universal src/windows/dshow/
+    // controls.h): HKCU\Software\GV-USB2-Universal\Status, value Signal
+    struct {
+        ULONGLONG tick;      // GetTickCount64 at the update
+        DWORD pid;           // the process that wrote it
+        DWORD streaming;     // 1 while that process captures video
+        DWORD standard, present, locked, is50hz, raw;
+    } status{};
+    DWORD size = sizeof(status);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\GV-USB2-Universal\\Status", L"Signal", RRF_RT_REG_BINARY, nullptr,
+                     &status, &size) != ERROR_SUCCESS
+        || size != sizeof(status)) {
+        return {};
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (!status.streaming || status.tick > now || now - status.tick > 3000 || status.pid == GetCurrentProcessId()) {
+        return {};
+    }
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, status.pid);
+    if (!process) {
+        if (GetLastError() == ERROR_INVALID_PARAMETER) {
+            return {};   // gone (killed: it never published its stop)
+        }
+    } else {
+        const bool alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+        CloseHandle(process);
+        if (!alive) {
+            return {};
+        }
+    }
+    // the capture runs in an ffmpeg (or another DirectShow program): name
+    // what started it too, which is the window to stop it in. A parent that
+    // started after it is a reused PID, not its parent
+    quint64 created = 0;
+    QString holder = processLabel(status.pid, &created);
+    const DWORD parent = parentProcess(status.pid);
+    if (parent == GetCurrentProcessId()) {
+        holder += QStringLiteral(", started by this Vrecord");
+    } else if (parent) {
+        quint64 parentCreated = 0;
+        const QString parentLabel = processLabel(parent, &parentCreated);
+        if (created && parentCreated && parentCreated <= created && !parentLabel.startsWith(QStringLiteral("explorer.exe"), Qt::CaseInsensitive)) {
+            holder += QStringLiteral(", started by %1").arg(parentLabel);
+        }
+    }
+    return holder;
+#else
+    Q_UNUSED(device)
+    return {};
+#endif
+}

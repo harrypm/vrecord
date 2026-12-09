@@ -94,6 +94,7 @@ private slots:
     // the device's standard, size, rate and field order, start it again)
     void onUvcStandardChanged(int lines);
     void onUvcFieldOrder(const QString& order, const QString& detail);
+    void placeUvcControls();   // m_uvcControls under the preview or on the UVC tab
     void onInputAspectDetected(const QString& aspect, const QString& detail);
     void startAudioCheck();
     void startFileOutput();
@@ -233,6 +234,13 @@ private:
     QCheckBox* m_uvcFollowCheck = nullptr;   // follow the input's standard and field order
     QComboBox* m_uvcRecordCombo = nullptr;
     class UvcControls* m_uvcControls = nullptr;   // OBS-style device controls
+    // the device controls are one widget, shown where it is used: under the
+    // input preview (Video Preview tab, Input Mode UVC) or on the UVC tab
+    QWidget* m_previewTab = nullptr;
+    QWidget* m_uvcTab = nullptr;
+    class QVBoxLayout* m_uvcControlsPreviewSlot = nullptr;
+    class QVBoxLayout* m_uvcControlsTabSlot = nullptr;
+    int m_uvcFollowAnnounced = 0;   // lines last announced as followed live
     QList<Uvc::Mode> m_uvcModes;
     QString m_uvcModesDevice;                 // the device m_uvcModes belong to
     bool m_uvcListed = false;                 // devices enumerated once

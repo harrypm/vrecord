@@ -195,6 +195,49 @@ inline void parseAvfDevices(const QString& text, QList<Device>* video, QList<Dev
     }
 }
 
+// the audio device that belongs to a video device, by the names the system
+// lists (choosing the video then picks it): the same name (a device listed
+// for both, e.g. "Blackmagic WDM Capture"); "<name> Audio", with an input
+// word at the end of the video name dropped first ("GV-USB2", and the older
+// driver's "GV-USB2 Composite" / "GV-USB2 S-Video" -> "GV-USB2 Audio"); or
+// the Windows endpoint form "<kind> (<video name>)".
+// Empty: none recognised (the audio choice is left as it is).
+inline QString pairedAudioDevice(const QString& video, const QList<Device>& audio) {
+    if (video.trimmed().isEmpty()) {
+        return QString();
+    }
+    for (const Device& device : audio) {
+        if (device.name == video) {
+            return device.id;
+        }
+    }
+    static const QRegularExpression inputWord(QStringLiteral("\\s+(?:Composite|S-?Video|Component|HDMI|SDI|Capture)\\s*$"),
+                                              QRegularExpression::CaseInsensitiveOption);
+    QString base = video;
+    base.remove(inputWord);
+    base = base.trimmed();
+    for (const Device& device : audio) {
+        if (device.name.compare(base + QStringLiteral(" Audio"), Qt::CaseInsensitive) == 0) {
+            return device.id;
+        }
+    }
+    for (const Device& device : audio) {
+        if (device.name.endsWith(QStringLiteral("(%1)").arg(video), Qt::CaseInsensitive)) {
+            return device.id;
+        }
+    }
+    return QString();
+}
+
+// the program capturing from the device now, for the message when an open
+// fails because the device is busy. Windows, GV-USB2: our DirectShow driver
+// serves one program at a time, and a second one gets only "I/O error" from
+// ffmpeg; the capturing process publishes its status (with its PID) every
+// 200 ms, so the holder can be named: "ffmpeg-ma.exe (PID 52848), started
+// by VrecordQt6.exe (PID 22740)". Empty when no other capture is known (and
+// on other systems). Defined in UvcControls.cpp (it reads the registry).
+QString deviceHolder(const QString& device);
+
 // ALSA lists every PCM alias (front:, surround51:, dmix, iec958 ...): keep
 // the ones a capture opens - the default device, the cards' hw / plughw
 // devices, and the PulseAudio / PipeWire bridges
@@ -410,6 +453,11 @@ struct Settings {
     QString format = kAuto;
     QString size = kAuto;
     QString rate = kAuto;
+    // DirectShow, the live preview: the device may change the frame size
+    // while it runs (the GV-USB2 following PAL/NTSC) and ffmpeg follows it
+    // (ffmpeg-ma's dshow allow_format_change) - the preview runs on. Never
+    // for a recording: a file keeps the standard it started with
+    bool followFormat = false;
 };
 
 // ffmpeg input arguments for the device; *audioInput = the input index that
@@ -434,6 +482,9 @@ inline QStringList inputArguments(Api api, const Settings& s, int* audioInput) {
         }
         if (haveRate) {
             args << QStringLiteral("-framerate") << rateArgument(s.rate);
+        }
+        if (s.followFormat) {
+            args << QStringLiteral("-allow_format_change") << QStringLiteral("1");
         }
         args << QStringLiteral("-i")
              << (s.audioDevice.isEmpty() ? QStringLiteral("video=%1").arg(s.videoDevice)

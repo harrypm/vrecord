@@ -852,6 +852,14 @@ void MainWindow::appendActivity(const QString& line) {
     }
 }
 namespace {
+// the page a tab shows: the constructor puts every page in a scroll area
+// (QTabWidget::widget() is that area), so a page compares by this
+QWidget* tabPage(const QTabWidget* tabs, int index) {
+    QWidget* widget = tabs->widget(index);
+    auto* scroll = qobject_cast<QScrollArea*>(widget);
+    return scroll && scroll->widget() ? scroll->widget() : widget;
+}
+
 // "PCM (uncompressed)" etc.; the item data keeps the shell's spelling
 void labelAudioCodecItems(QComboBox* combo) {
     for (int i = 0; i < combo->count(); ++i) {
@@ -1384,7 +1392,9 @@ void MainWindow::buildUi() {
     uvcModeLayout->addWidget(m_uvcScanCombo, 1, 3);
     m_uvcFollowCheck = new QCheckBox(QStringLiteral("Follow the input signal (standard, size, frame rate and field order)"), uvcModeBox);
     m_uvcFollowCheck->setToolTip(QStringLiteral("Analog capture devices (GV-USB2 and the like): when the source switches between NTSC and PAL,\n"
-                                                "the device is set to the new standard and the preview restarts framed for it.\n"
+                                                "the device is set to the new standard and the preview follows it. The GV-USB2 on Windows\n"
+                                                "(size and frame rate on Auto) switches while it runs: the preview keeps going, no restart;\n"
+                                                "other devices restart the preview framed for the new standard.\n"
                                                 "The field order is read from the moving picture (idet) and the Scan choice follows it.\n"
                                                 "A recording in progress is never changed."));
     m_uvcFollowCheck->setChecked(QSettings().value(QStringLiteral("uvc/followSignal"), true).toBool());
@@ -1392,6 +1402,13 @@ void MainWindow::buildUi() {
         QSettings().setValue(QStringLiteral("uvc/followSignal"), on);
         if (on && m_uvcControls) {
             m_uvcControls->rearmStandardWatch();
+        }
+        // the running UVC preview opens with or without following the
+        // device's switches (BackendController::startUvcPreview): again
+        const QRadioButton* uvcRadio = m_inputChoiceRadios.value(QStringLiteral("3"));
+        if (uvcRadio && uvcRadio->isChecked() && m_backend.isVideoPreviewActive() && !m_backend.isShellRunning()) {
+            m_backend.stopVideoPreview();
+            startPreviewQuietly();
         }
     });
     uvcModeLayout->addWidget(m_uvcFollowCheck, 2, 0, 1, 4);
@@ -1409,17 +1426,25 @@ void MainWindow::buildUi() {
     connect(m_uvcControls, &UvcControls::message, this, [this](const QString& text) { appendActivity(text); });
     connect(m_uvcControls, &UvcControls::inputStandardChanged, this, &MainWindow::onUvcStandardChanged);
     connect(&m_backend, &BackendController::uvcFieldOrderDetected, this, &MainWindow::onUvcFieldOrder);
-    uvcRoot->addWidget(m_uvcControls);
+    // its place on this tab; under the input preview too (placeUvcControls)
+    m_uvcControlsTabSlot = new QVBoxLayout();
+    m_uvcControlsTabSlot->setContentsMargins(0, 0, 0, 0);
+    m_uvcControlsTabSlot->addWidget(m_uvcControls);
+    uvcRoot->addLayout(m_uvcControlsTabSlot);
     uvcRoot->addWidget(uvcRecordBox);
     uvcRoot->addStretch();
+    m_uvcTab = uvcTab;
     m_tabs->addTab(uvcTab, QStringLiteral("UVC"));
     connect(uvcRefreshButton, &QPushButton::clicked, this, &MainWindow::refreshUvcDevices);
     // the device list costs a second or two: listed the first time the tab
     // (or the UVC input) is used, not at start-up
     connect(m_tabs, &QTabWidget::currentChanged, this, [this, uvcTab](int index) {
-        if (m_tabs->widget(index) == uvcTab && !m_uvcListed) {
+        // the page, not its scroll area (was widget(index): never the tab,
+        // so the list waited for the Input Mode or the refresh button)
+        if (tabPage(m_tabs, index) == uvcTab && !m_uvcListed) {
             refreshUvcDevices();
         }
+        placeUvcControls();
     });
 
     m_waveformScaleCombo = makeCombo(VrecordOptions::waveformScales());
@@ -1714,6 +1739,11 @@ void MainWindow::buildUi() {
     inputControlRow->addWidget(new QLabel(QStringLiteral("Monitor pair"), livePreviewBox));
     inputControlRow->addWidget(m_monitorPairCombo);
     livePreviewLayout->addLayout(inputControlRow);
+    // Input Mode UVC: the device controls (input, standard, picture, signal)
+    // under the picture they change (placeUvcControls)
+    m_uvcControlsPreviewSlot = new QVBoxLayout();
+    m_uvcControlsPreviewSlot->setContentsMargins(0, 0, 0, 0);
+    livePreviewLayout->addLayout(m_uvcControlsPreviewSlot);
     livePreviewLayout->addStretch(1);
 
     // ---- output side, laid out like the input side: caption, picture with
@@ -1843,6 +1873,7 @@ void MainWindow::buildUi() {
     previewRoot->addWidget(livePreviewBox, 1);
     previewRoot->addWidget(outputDeviceBox, 1);
     // first tab, and the one the window opens on
+    m_previewTab = previewTab;
     m_tabs->insertTab(0, previewTab, QStringLiteral("Video Preview"));
     m_tabs->setCurrentIndex(0);
 
@@ -2258,8 +2289,22 @@ void MainWindow::buildUi() {
             startPreviewQuietly();
         }
     };
-    // UVC: a new device lists its modes; any change relaunches a UVC preview
+    // UVC: a new device lists its modes and takes its own audio device when
+    // the system lists one (Uvc::pairedAudioDevice); any change relaunches a
+    // UVC preview
     connect(m_uvcVideoCombo, &QComboBox::activated, this, [this, restartPreviewIfRunning](int) {
+        QList<Uvc::Device> audio;
+        for (int i = 0; i < m_uvcAudioCombo->count(); ++i) {
+            if (!m_uvcAudioCombo->itemData(i).toString().isEmpty()) {
+                audio.append({m_uvcAudioCombo->itemText(i), m_uvcAudioCombo->itemData(i).toString()});
+            }
+        }
+        const QString paired = Uvc::pairedAudioDevice(m_uvcVideoCombo->currentText(), audio);
+        const int pairedIndex = paired.isEmpty() ? -1 : m_uvcAudioCombo->findData(paired);
+        if (pairedIndex >= 0 && pairedIndex != m_uvcAudioCombo->currentIndex()) {
+            m_uvcAudioCombo->setCurrentIndex(pairedIndex);
+            appendActivity(QStringLiteral("UVC audio: %1 (goes with %2)").arg(m_uvcAudioCombo->currentText(), m_uvcVideoCombo->currentText()));
+        }
         refreshUvcModes();
         restartPreviewIfRunning();
     });
@@ -2291,7 +2336,11 @@ void MainWindow::buildUi() {
             }
             restartPreviewIfRunning();
         });
+        // also while the saved settings load: the controls under the
+        // preview show for Input Mode UVC only
+        connect(radio, &QRadioButton::toggled, this, [this](bool) { placeUvcControls(); });
     }
+    placeUvcControls();
     // the relay is part of the preview process: toggling it (or its device /
     // the audio feeding it) relaunches the preview, starting it if needed
     const auto restartPreviewForRelay = [this] {
@@ -3118,6 +3167,67 @@ void MainWindow::onUvcStandardChanged(int lines) {
         appendActivity(QStringLiteral("UVC input is now %1 (not followed: \"Follow the input signal\" is off)").arg(name));
         return;
     }
+#ifdef Q_OS_WIN
+    // DirectShow with size and rate on Auto: the device lists the source's
+    // standard first, so a preview that (re)starts opens in it by itself, and
+    // the size stays Auto. The GV-USB2 filter also ends a running capture
+    // when the source changes, and the preview restarts at once
+    // (BackendController). Pinning the size here (as below) made the next
+    // change reopen in the old standard: PAL -> NTSC took 8 s with two wrong
+    // restarts (2026-12-09).
+    if (m_uvcSizeCombo->currentText() == Uvc::kAuto && m_uvcRateCombo->currentText() == Uvc::kAuto) {
+        if (m_backend.isVideoPreviewActive() && !m_backend.isVideoPreviewStreaming()) {
+            // a preview starting opens in what the source is now; if it
+            // does not, the watch reports that again
+            m_uvcControls->rearmStandardWatch();
+            return;
+        }
+        const QString scan = scanChoiceFor(m_uvcControls->fieldOrder());
+        if (!scan.isEmpty()) {
+            setChoice(m_uvcScanCombo, scan, m_uvcScanCombo->currentText());
+            updateDerivedState();
+        }
+        if (m_backend.isPreviewFollowingFormat()) {
+            // the device switches the running capture itself and the
+            // preview follows it (BackendController: sourceFormatChanged):
+            // nothing here stops or restarts it. Should the device end the
+            // stream instead, the preview restarts as below. The watch
+            // reports the change, and again once the device switched: once
+            if (lines == m_uvcFollowAnnounced) {
+                return;
+            }
+            m_uvcFollowAnnounced = lines;
+            appendActivity(QStringLiteral("UVC input is now %1 - the preview follows it without a restart%2")
+                               .arg(name, scan.isEmpty() ? QString() : QStringLiteral(", %1").arg(scan)));
+            statusBar()->showMessage(QStringLiteral("UVC input follows the signal: %1").arg(name), 6000);
+            return;
+        }
+        appendActivity(QStringLiteral("UVC input is now %1 (size Auto: the device opens in it)%2").arg(name, scan.isEmpty() ? QString() : QStringLiteral(", %1").arg(scan)));
+        statusBar()->showMessage(QStringLiteral("UVC input follows the signal: %1").arg(name), 6000);
+        if (!m_backend.isVideoPreviewActive()) {
+            QString error;
+            m_uvcControls->switchStandard(lines, &error);   // for the next open; a device that follows needs none
+            return;
+        }
+        // a running preview: a device that follows the source ends it itself
+        // and it restarts; one that does not is restarted here, after it had
+        // the time to (the GV-USB2 ends it 0.4-0.6 s after the change)
+        const quint64 generation = m_backend.previewGeneration();
+        QTimer::singleShot(1500, this, [this, generation, lines, name] {
+            if (m_backend.previewGeneration() != generation || !m_backend.isVideoPreviewActive() || m_backend.isShellRunning()
+                || m_uvcControls->currentLines() == lines) {
+                return;   // restarted, stopped, or capturing that standard already
+            }
+            m_backend.stopVideoPreview();
+            QString error;
+            if (!m_uvcControls->switchStandard(lines, &error)) {
+                appendActivity(QStringLiteral("UVC input is now %1, but the device did not switch: %2").arg(name, error));
+            }
+            startPreviewQuietly();
+        });
+        return;
+    }
+#endif
     // the driver changes standard only while nothing streams
     const bool restart = m_backend.isVideoPreviewActive();
     if (restart) {
@@ -3155,6 +3265,30 @@ void MainWindow::onUvcStandardChanged(int lines) {
     if (restart) {
         startPreviewQuietly();
     }
+}
+
+// The device controls (input, standard, picture controls, signal) are one
+// widget with one device watch: on the Video Preview tab it sits under the
+// input preview while Input Mode is UVC - the picture and its controls
+// together - and on the UVC tab where it always was. It moves to the tab
+// that is shown.
+void MainWindow::placeUvcControls() {
+    if (!m_uvcControls || !m_uvcControlsPreviewSlot || !m_uvcControlsTabSlot || !m_tabs) {
+        return;
+    }
+    const QRadioButton* uvcRadio = m_inputChoiceRadios.value(QStringLiteral("3"));
+    const bool uvcMode = uvcRadio && uvcRadio->isChecked();
+    QWidget* const shown = tabPage(m_tabs, m_tabs->currentIndex());
+    const bool onPreview = m_previewTab && shown == m_previewTab;
+    if (onPreview || shown == m_uvcTab) {
+        QVBoxLayout* want = onPreview ? m_uvcControlsPreviewSlot : m_uvcControlsTabSlot;
+        QVBoxLayout* other = onPreview ? m_uvcControlsTabSlot : m_uvcControlsPreviewSlot;
+        if (want->indexOf(m_uvcControls) < 0) {
+            other->removeWidget(m_uvcControls);
+            want->addWidget(m_uvcControls);   // reparents it to that tab
+        }
+    }
+    m_uvcControls->setVisible(m_uvcControlsTabSlot->indexOf(m_uvcControls) >= 0 || uvcMode);
 }
 
 void MainWindow::onUvcFieldOrder(const QString& order, const QString& detail) {
@@ -3762,6 +3896,39 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
             saved << path;
         }
     }
+    // the Video Preview tab once more with Input Mode UVC: the device
+    // controls under the input preview (placeUvcControls). The radio is set
+    // with its signals blocked: no device listing, no preview
+    if (QRadioButton* uvcRadio = m_inputChoiceRadios.value(QStringLiteral("3")); uvcRadio && m_previewTab) {
+        QRadioButton* was = nullptr;
+        for (QRadioButton* radio : std::as_const(m_inputChoiceRadios)) {
+            if (radio->isChecked()) {
+                was = radio;
+            }
+        }
+        {
+            const QSignalBlocker block(uvcRadio);
+            uvcRadio->setChecked(true);
+        }
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            if (tabPage(m_tabs, i) == m_previewTab) {
+                m_tabs->setCurrentIndex(i);
+            }
+        }
+        placeUvcControls();
+        settle();
+        scrubAll();
+        settle();
+        const QString path = QDir(folder).filePath(QStringLiteral("vrecord-qt6-01-video-preview-uvc.png"));
+        if (grab().save(path)) {
+            saved << path;
+        }
+        if (was && was != uvcRadio) {
+            const QSignalBlocker block(was);
+            was->setChecked(true);
+        }
+        placeUvcControls();
+    }
     m_autosaveTimer->stop();
     removeScratch();
     return saved;
@@ -3945,7 +4112,22 @@ QStringList MainWindow::runSelfTest() {
         const bool choicesOk = Uvc::formatChoices(dsModes) == QStringList{Uvc::kAuto, QStringLiteral("mjpeg"), QStringLiteral("yuyv422")}
                                && Uvc::sizeChoices(dsModes, QStringLiteral("yuyv422")) == QStringList{Uvc::kAuto, QStringLiteral("1920x1080"), QStringLiteral("720x576")}
                                && rates.contains(QStringLiteral("59.94")) && rates.contains(QStringLiteral("25"))
-                               && Uvc::rateChoices(dsModes, QStringLiteral("yuyv422"), QStringLiteral("720x576")) == QStringList{Uvc::kAuto, QStringLiteral("25")};
+                               && Uvc::rateChoices(dsModes, QStringLiteral("yuyv422"), QStringLiteral("720x576")) == QStringList{Uvc::kAuto, QStringLiteral("25")}
+                               // choosing a video device picks its own audio device
+                               && [] {
+                                      const QList<Uvc::Device> audio{
+                                          {QStringLiteral("Blackmagic WDM Capture"), QStringLiteral("Blackmagic WDM Capture")},
+                                          {QStringLiteral("GV-USB2 Audio"), QStringLiteral("GV-USB2 Audio")},
+                                          {QStringLiteral("HDMI (Elgato HD60 X)"), QStringLiteral("HDMI (Elgato HD60 X)")},
+                                          {QStringLiteral("IN 1-2 (BEHRINGER UMC 404HD 192k)"), QStringLiteral("IN 1-2 (BEHRINGER UMC 404HD 192k)")}};
+                                      return Uvc::pairedAudioDevice(QStringLiteral("GV-USB2"), audio) == QStringLiteral("GV-USB2 Audio")
+                                             && Uvc::pairedAudioDevice(QStringLiteral("GV-USB2 Composite"), audio) == QStringLiteral("GV-USB2 Audio")
+                                             && Uvc::pairedAudioDevice(QStringLiteral("GV-USB2 S-Video"), audio) == QStringLiteral("GV-USB2 Audio")
+                                             && Uvc::pairedAudioDevice(QStringLiteral("Blackmagic WDM Capture"), audio) == QStringLiteral("Blackmagic WDM Capture")
+                                             && Uvc::pairedAudioDevice(QStringLiteral("Elgato HD60 X"), audio) == QStringLiteral("HDMI (Elgato HD60 X)")
+                                             && Uvc::pairedAudioDevice(QStringLiteral("USB Video"), audio).isEmpty()
+                                             && Uvc::pairedAudioDevice(QStringLiteral("OBS Virtual Camera"), audio).isEmpty();
+                                  }();
         const bool argsOk = dsArgs == QStringLiteral("-f dshow -rtbufsize 1024M -thread_queue_size 1024 -vcodec mjpeg -video_size 1920x1080 "
                                                      "-framerate 60000/1001 -i video=USB Video:audio=Digital Audio Interface (USB Digital Audio)")
                             && dsAudioInput == 0
@@ -4263,6 +4445,35 @@ QStringList MainWindow::runSelfTest() {
                       && failure.contains(QStringLiteral("Device does not support selected audio input."))
                       && !failure.contains(QStringLiteral("tput")) && !failure.contains(QStringLiteral("Error details")),
                   failure);
+        }
+        {
+            // DirectShow's two "I/O error" causes (seen 2026-12-09): a device
+            // another program is using, and a device name that is not there
+            // any more; Windows ffmpeg prints its context without "0x"
+            const auto failureFor = [](const QByteArray& text) {
+                const QString logPath = QDir(QDir::tempPath()).filePath(QStringLiteral("VrecordQt6-selftest-session.log"));
+                QFile log(logPath);
+                QString failure;
+                if (log.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    log.write(text);
+                    log.close();
+                    failure = BackendController::sessionFailure(logPath);
+                    QFile::remove(logPath);
+                }
+                return failure;
+            };
+            const QString busy = failureFor("[in#0 @ 000001f95c56b400] Could not run graph (sometimes caused by a device already in use by other application)\n"
+                                            "[in#0 @ 000001f95c52f900] Error opening input: I/O error\n"
+                                            "Error opening input file video=Some Capture:audio=Some Capture Audio.\n"
+                                            "Error opening input files: I/O error\n");
+            const QString missing = failureFor("[in#0 @ 000001c83bc6bf80] Could not find video device with name [GV-USB2 Composite] among source devices of type video.\n"
+                                               "[in#0 @ 000001c83bc2d880] Error opening input: I/O error\n"
+                                               "Error opening input files: I/O error\n");
+            check(QStringLiteral("Session errors: a busy or missing DirectShow device is named, not only I/O error"),
+                  busy.startsWith(QStringLiteral("The capture device would not start - another program"))
+                      && busy.contains(QStringLiteral("\nCould not run graph"))
+                      && missing.startsWith(QStringLiteral("The video device \"GV-USB2 Composite\" is not connected")),
+                  busy + QStringLiteral(" | ") + missing);
         }
         {
             // the counters: the bundled face at one pixel size on every

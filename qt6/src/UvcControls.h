@@ -2,10 +2,13 @@
 
 // OBS-style device controls for the UVC tab: every control the capture
 // device exposes (V4L2 on Linux: brightness, contrast, saturation, hue,
-// sharpness, white balance, exposure ...), its inputs, its video standard
-// and the live signal status. Changes apply at once, also while a preview or
-// recording streams from the device (another process may own the stream: a
-// V4L2 device takes control changes from any open handle).
+// sharpness, white balance, exposure ...; DirectShow on Windows: the
+// IAMVideoProcAmp properties), its inputs, its video standard and the live
+// signal status (Windows: IAMAnalogVideoDecoder, for analog devices such as
+// the GV-USB2). Changes apply at once, also while a preview or recording
+// streams from the device (another process may own the stream: a V4L2
+// device takes control changes from any open handle; the GV-USB2 DirectShow
+// driver hands them to the capturing process).
 //
 // Values the user sets are remembered per device (by its card name) and
 // applied again when the device is chosen - as OBS keeps them per source.
@@ -99,6 +102,14 @@ private:
     QString m_device;
     QString m_card;          // VIDIOC_QUERYCAP card name: keys the saved values
     int m_fd = -1;           // open only during an operation
+#ifdef Q_OS_WIN
+    QString m_moniker;             // the DirectShow device's moniker (found by name)
+    void* m_dsFilter = nullptr;    // IBaseFilter*, bound only during an operation
+    void* m_dsProcAmp = nullptr;   // IAMVideoProcAmp* (null: none)
+    void* m_dsDecoder = nullptr;   // IAMAnalogVideoDecoder* (null: none)
+    void* m_dsCrossbar = nullptr;  // IAMCrossbar* on the filter itself: its inputs (null: none)
+    long m_dsCrossbarOut = -1;     // the crossbar's video decoder output pin
+#endif
     bool m_present = false;  // the device answered the last time it was asked
     bool m_updating = false; // filling widgets from the device: no writes back
     QList<Control> m_controls;

@@ -206,7 +206,7 @@ for enc in libopus libopenh264 libx264 h264_videotoolbox ffv1 libopenjpeg ; do
 done
 {
     echo "ffmpeg-ma for macOS $(uname -m), built $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    echo "FFmpeg 9.0.1 + ffmpeg-ma-patch ${PATCH_COMMIT} + vrecord 0100 (DeckLink IID) / 0101 (dshow close); HarfBuzz ${HB} and OpenJPEG ${OPJ} (static); DeckLink headers ${DLSDK_COMMIT}"
+    echo "FFmpeg 9.0.1 + ffmpeg-ma-patch ${PATCH_COMMIT} + vrecord 0100 (DeckLink IID) / 0101 (dshow close) / 0102 (dshow format change); HarfBuzz ${HB} and OpenJPEG ${OPJ} (static); DeckLink headers ${DLSDK_COMMIT}"
     "$OUT/bin/ffmpeg-ma" -hide_banner -buildconf 2>&1 | head -40
 } > "$OUT/BUILDINFO"
 du -sh "$OUT"

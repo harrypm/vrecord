@@ -18,6 +18,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QTextStream>
 #include <QThread>
 #include <QTimer>
@@ -393,7 +394,8 @@ QString BackendController::sessionFailure(const QString& logPath) {
     static const QRegularExpression ansi(QStringLiteral("\x1b\\[[0-9;]*[A-Za-z]"));
     static const QRegularExpression errorWords(QStringLiteral("error|not support|could not|cannot|can't|failed|invalid|no such|denied|unable|not found|already in use"),
                                                QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression ffmpegContext(QStringLiteral("^\\[[^\\]]*@ 0x[0-9a-f]+\\]\\s*"));
+    // "[in#0 @ 0x55d0c8]" on Linux / macOS, "[in#0 @ 000001f95c56b400]" on Windows
+    static const QRegularExpression ffmpegContext(QStringLiteral("^\\[[^\\]]*@ (?:0x)?[0-9a-fA-F]+\\]\\s*"));
     QStringList errors;
     for (QString line : lines) {
         line.remove(ansi);
@@ -421,6 +423,20 @@ QString BackendController::sessionFailure(const QString& logPath) {
         reason = QStringLiteral("The capture card refused to start - another program (or another Vrecord session) may be using it, or it cannot capture the chosen Standard.");
     } else if (all.contains(QStringLiteral("Could not create DeckLink iterator"))) {
         reason = QStringLiteral("The DeckLink driver did not answer. Check Desktop Video is installed and the card is listed in Desktop Video Setup.");
+    } else if (all.contains(QStringLiteral("already in use by other application"))) {
+        // DirectShow (UVC on Windows): ffmpeg could not run the capture.
+        // The GV-USB2 serves one program at a time, and its driver says
+        // which one has it
+        const QString holder = all.contains(QStringLiteral("video=GV-USB2")) ? Uvc::deviceHolder(QStringLiteral("GV-USB2")) : QString();
+        reason = holder.isEmpty()
+                     ? QStringLiteral("The capture device would not start - another program (or another Vrecord window) may be using it. "
+                                      "Stop the preview or recording there, or close it, and try again.")
+                     : QStringLiteral("The GV-USB2 is in use by %1. It serves one program at a time: stop the preview or recording there, "
+                                      "or close that program, and try again.").arg(holder);
+    } else if (all.contains(QStringLiteral("Could not find video device with name"))) {
+        static const QRegularExpression missing(QStringLiteral("Could not find video device with name \\[([^\\]]*)\\]"));
+        reason = QStringLiteral("The video device \"%1\" is not connected, or the system lists it under another name now. "
+                                "Choose it again on the UVC tab.").arg(missing.match(all).captured(1));
     }
     const QString shown = QStringList(errors.mid(qMax(0, errors.size() - 6))).join(QLatin1Char('\n'));
     if (reason.isEmpty()) {
@@ -561,8 +577,56 @@ FrameFeed* BackendController::startFeed(const QString& kind, const QList<FrameFe
             emit outputStatus(text);
         }
     });
-    connect(feed, &FrameFeed::ended, feed, [this, isInput](bool hadFrames, const QString& message) {
-        const QString text = hadFrames ? QStringLiteral("stopped: %1").arg(message) : QStringLiteral("could not start: %1").arg(message);
+    connect(feed, &FrameFeed::ended, feed, [this, feed, isInput](bool hadFrames, const QString& message) {
+        QString text = hadFrames ? QStringLiteral("stopped: %1").arg(message) : QStringLiteral("could not start: %1").arg(message);
+        if (isInput && feed == m_previewFeed && m_previewUvc && !hadFrames) {
+            // a device that serves one program at a time (the GV-USB2 on
+            // Windows) and is busy: say who has it. ffmpeg's own line only
+            // says "sometimes caused by a device already in use" (seen
+            // 2026-12-09: a second Vrecord window showed "I/O error" while
+            // another one's preview held the GV-USB2)
+            const QString holder = Uvc::deviceHolder(m_previewDevice);
+            if (!holder.isEmpty()) {
+                text = QStringLiteral("could not start: %1 is in use by %2. It serves one program at a time: "
+                                      "stop the preview or recording there, or close that program")
+                           .arg(m_previewDevice, holder);
+            }
+        }
+        if (isInput && feed == m_previewFeed && m_previewUvc && hadFrames) {
+            // a UVC capture that was streaming ended by itself: the device
+            // ended it (e.g. the GV-USB2 filter when the source changes
+            // between PAL and NTSC, or a device unplugged). Size and rate on
+            // Auto: restart, and the device opens in what the source is now;
+            // a fixed size would only end again, so then just say why. A
+            // device that keeps ending streams that ran under 3 s is left
+            // after 3 restarts in 30 s; one that ran longer (a real change of
+            // the source, however often) starts the count again
+            static QElapsedTimer window;
+            static int restarts = 0;
+            const Uvc::Settings uvc = uvcSettings(m_previewConfig);
+            const bool follow = uvc.size == Uvc::kAuto && uvc.rate == Uvc::kAuto;
+            if (!window.isValid() || window.elapsed() > 30000 || feed->framesDelivered() >= 75) {
+                window.start();
+                restarts = 0;
+            }
+            if (follow && restarts < 3 && !isShellRunning()) {
+                ++restarts;
+                text += QStringLiteral(" - the device ended the stream, restarting");
+                // at once (was 1 s, 2026-12-09): the process has exited, so
+                // the device is free; every 100 ms here is 100 ms of black
+                // after a PAL/NTSC change
+                QTimer::singleShot(150, this, [this, feed] {
+                    if (feed != m_previewFeed || !m_previewUvc || isShellRunning()) {
+                        return;   // stopped or replaced meanwhile
+                    }
+                    const VrecordConfig config = m_previewConfig;
+                    startVideoPreview(config, nullptr);
+                });
+            } else if (!follow) {
+                text += QStringLiteral(" - the device ended the stream (a change of the source's standard?); "
+                                       "with the UVC size and rate on Auto the preview restarts by itself");
+            }
+        }
         if (isInput) {
             emit inputStatus(text);
         } else {
@@ -915,6 +979,7 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
         return startUvcPreview(config, errorMessage);
     }
     m_previewUvc = false;
+    m_previewFollowsFormat = false;
     const QString device = config.value(QStringLiteral("DECKLINK_INPUT_CHOICE")).trimmed();
     if (device.isEmpty()) {
         if (errorMessage) {
@@ -1081,6 +1146,7 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
         }
         return false;
     }
+    ++m_previewGeneration;
     m_previewFeed = startFeed(QStringLiteral("input"), attempts, width, height + m_previewWssRows, 0);
     m_previewDevice = device;
     if (!m_inputModeTimer) {
@@ -1191,7 +1257,7 @@ QList<Uvc::Mode> BackendController::listUvcModes(const QString& videoDevice) con
 // the live preview of a UVC device: its picture in the input pane (at the
 // chosen raster's display aspect) and its audio on the level meters
 bool BackendController::startUvcPreview(const VrecordConfig& config, QString* errorMessage) {
-    const Uvc::Settings settings = uvcSettings(config);
+    Uvc::Settings settings = uvcSettings(config);
     if (settings.videoDevice.isEmpty()) {
         if (errorMessage) {
             *errorMessage = QStringLiteral("Select a UVC video device on the UVC tab first.");
@@ -1218,10 +1284,24 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     int sourceWidth = sizeMatch.hasMatch() ? sizeMatch.captured(1).toInt() : 0;
     int sourceHeight = sizeMatch.hasMatch() ? sizeMatch.captured(2).toInt() : 0;
     const bool autoSize = !sizeMatch.hasMatch();
-    if (autoSize && m_uvcAutoRaster.contains(settings.videoDevice)) {
-        sourceWidth = m_uvcAutoRaster.value(settings.videoDevice).width();
-        sourceHeight = m_uvcAutoRaster.value(settings.videoDevice).height();
+    if (autoSize) {
+        const QSize learned = uvcAutoRaster(settings.videoDevice);
+        if (learned.isValid()) {
+            sourceWidth = learned.width();
+            sourceHeight = learned.height();
+        }
     }
+#ifdef Q_OS_WIN
+    // a device that switches PAL/NTSC while it runs (the GV-USB2 driver,
+    // when the receiver takes the new format): ffmpeg-ma follows the new
+    // frame size and the preview runs on - no stop, no restart, the pane
+    // keeps its 4:3 shape. Size and rate on Auto and "Follow the input
+    // signal" on, as for the restart it replaces (2026-12-09)
+    const bool autoRate = settings.rate.isEmpty() || settings.rate == Uvc::kAuto;
+    settings.followFormat = autoSize && autoRate && QSettings().value(QStringLiteral("uvc/followSignal"), true).toBool()
+                            && ffmpegHasDshowOption(QStringLiteral("allow_format_change"));
+#endif
+    m_previewFollowsFormat = settings.followFormat;
     double aspect = 16.0 / 9.0;
     if (sourceWidth > 0 && sourceHeight > 0) {
         aspect = double(sourceWidth) / sourceHeight;
@@ -1292,8 +1372,27 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     m_previewPictureHeight = height;
     m_previewFrameCode.clear();
     m_previewConfig = config;
+    ++m_previewGeneration;
     m_previewFeed = startFeed(QStringLiteral("input"), {attempt}, width, height, 0);
     m_previewDevice = settings.videoDevice;
+    if (settings.followFormat) {
+        // the device switched (PAL <-> NTSC) and ffmpeg followed: the pane
+        // keeps showing frames - a "streaming" status keeps the picture -
+        // and the raster is remembered for the next open, without the
+        // relaunch a learned raster would bring
+        const QString device = settings.videoDevice;
+        const QString label = attempt.label;
+        FrameFeed* const feed = m_previewFeed;
+        connect(m_previewFeed, &FrameFeed::sourceFormatChanged, this, [this, device, label, feed](int rasterWidth, int rasterHeight) {
+            if (feed != m_previewFeed || !m_previewUvc) {
+                return;
+            }
+            const QSize raster(rasterWidth, rasterHeight);
+            m_uvcAutoRaster.insert(device, raster);
+            QSettings().setValue(uvcRasterKey(device), raster);
+            emit inputStatus(QStringLiteral("streaming (%1, now %2x%3 - followed without a restart)").arg(label).arg(rasterWidth).arg(rasterHeight));
+        });
+    }
     if (autoSize) {
         // learn the raster the device opened at: a new one reshapes the pane
         // (no black bars around a 4:3 SD picture), once
@@ -1306,6 +1405,16 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
                 return;
             }
             m_uvcAutoRaster.insert(device, raster);
+            QSettings().setValue(uvcRasterKey(device), raster);
+            // SD to SD (PAL 720x576 <-> NTSC 720x480): the pane is the
+            // display aspect either way and the picture is scaled to it, so
+            // no relaunch (2026-12-09: each PAL/NTSC follow relaunched the
+            // preview once more for this, ~2.5 s of black)
+            if (PlayoutConversion::isSdRaster(shaped.width(), shaped.height())
+                && PlayoutConversion::isSdRaster(raster.width(), raster.height())) {
+                emit uvcRasterLearned();
+                return;
+            }
             // the window may change the aspect for it and relaunch the
             // preview itself: then this feed is gone and nothing more is done
             emit uvcRasterLearned();
@@ -1466,6 +1575,48 @@ bool BackendController::stopVideoPreview() {
 
 bool BackendController::isVideoPreviewActive() const {
     return m_previewFeed && m_previewFeed->isRunning();
+}
+
+bool BackendController::isVideoPreviewStreaming() const {
+    return isVideoPreviewActive() && m_previewFeed->isStreaming();
+}
+
+// kept across runs (2026-12-09): the first preview of a run is shaped for the
+// raster the device opened at last time, instead of being relaunched once
+// when it learns it again
+QString BackendController::uvcRasterKey(QString device) {
+    device.replace(QLatin1Char('/'), QLatin1Char('_'));
+    return QStringLiteral("uvc-raster/%1").arg(device);
+}
+
+// "ffmpeg -h demuxer=dshow" lists the input's options, once per ffmpeg (an
+// older ffmpeg-ma without allow_format_change would refuse the whole command)
+bool BackendController::ffmpegHasDshowOption(const QString& option) const {
+    static QHash<QString, QString> helpByProgram;
+    const QString program = ffmpegPath();
+    if (!helpByProgram.contains(program)) {
+        QString help;
+        QProcess process;
+        Platform::prepareChild(&process);
+        process.setProcessChannelMode(QProcess::MergedChannels);
+        process.start(program, {QStringLiteral("-hide_banner"), QStringLiteral("-h"), QStringLiteral("demuxer=dshow")});
+        if (process.waitForStarted(5000) && process.waitForFinished(5000)) {
+            help = QString::fromUtf8(process.readAll());
+        } else {
+            process.kill();
+            process.waitForFinished(1000);
+        }
+        helpByProgram.insert(program, help);
+    }
+    return helpByProgram.value(program).contains(QStringLiteral("-%1 ").arg(option));
+}
+
+QSize BackendController::uvcAutoRaster(const QString& device) const {
+    const auto it = m_uvcAutoRaster.constFind(device);
+    if (it != m_uvcAutoRaster.constEnd()) {
+        return it.value();
+    }
+    return QSettings().value(uvcRasterKey(device)).toSize();
 }
 
 // ---------------------------------------------------------------- file playout

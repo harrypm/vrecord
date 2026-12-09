@@ -45,15 +45,39 @@ void joinFeedJob(qint64 pid) {
 }
 #endif
 
+// The line that says why ffmpeg ended. An input that does not open ends in
+// ffmpeg's wrap-up ("Error opening input: I/O error", "Error opening input
+// file ...", "Error opening input files: I/O error"), which says nothing:
+// DirectShow gives I/O error for a device name that is not there and for a
+// device another program is using alike. The reason is the line above it
+// ("Could not find video device with name [..]", "Could not run graph
+// (sometimes caused by a device already in use by other application)"),
+// so that line is taken when it reads as an error (seen 2026-12-09: a
+// window showed only "I/O error" for both)
 QString lastMeaningfulLine(const QByteArray& tail) {
+    static const QRegularExpression context(QStringLiteral("^\\[[^\\]]*@ (?:0x)?[0-9a-fA-F]+\\]\\s*"));
+    static const QRegularExpression reasonWords(QStringLiteral("could not|cannot|can't|unable|failed|error|not found|denied|in use|busy|invalid|no such"),
+                                                QRegularExpression::CaseInsensitiveOption);
     const QStringList lines = QString::fromUtf8(tail).split(QRegularExpression(QStringLiteral("[\r\n]+")), Qt::SkipEmptyParts);
+    QString wrapUp;
     for (auto it = lines.crbegin(); it != lines.crend(); ++it) {
-        const QString line = it->trimmed();
-        if (!line.isEmpty() && !line.startsWith(QStringLiteral("frame="))) {
+        QString line = it->trimmed();
+        if (line.isEmpty() || line.startsWith(QStringLiteral("frame="))) {
+            continue;
+        }
+        line.remove(context);
+        if (line.startsWith(QStringLiteral("Error opening input"))) {
+            if (wrapUp.isEmpty()) {
+                wrapUp = line;
+            }
+            continue;
+        }
+        if (wrapUp.isEmpty() || reasonWords.match(line).hasMatch()) {
             return line;
         }
+        return wrapUp;
     }
-    return {};
+    return wrapUp;
 }
 }
 
@@ -124,6 +148,15 @@ void FrameFeed::appendStderr(const QByteArray& data) {
             }
             m_blockPeak.clear();
             m_blockRms.clear();
+        } else if (line.contains("video format change: ")) {
+            // "[dshow @ 0000020c..] video format change: 720x576" (ffmpeg-ma,
+            // dshow allow_format_change): the device switched while running
+            static const QRegularExpression changed(QStringLiteral("video format change: (\\d{2,5})x(\\d{2,5})"));
+            const auto match = changed.match(QString::fromUtf8(line));
+            if (match.hasMatch()) {
+                emit sourceFormatChanged(match.captured(1).toInt(), match.captured(2).toInt());
+            }
+            messages.append(line).append('\n');
         } else if (!m_rasterReported && !m_outputSection && line.startsWith("Stream #0:") && line.contains(": Video: ")) {
             // "Stream #0:0: Video: rawvideo (UYVY / 0x59565955), uyvy422, 720x576, 25 fps"
             static const QRegularExpression raster(QStringLiteral("[ ,](\\d{2,5})x(\\d{2,5})[ ,\\[]"));
