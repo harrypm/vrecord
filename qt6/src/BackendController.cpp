@@ -1109,35 +1109,52 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
                                QStringLiteral("-ar"), QStringLiteral("48000"),
                                QStringLiteral("-f"), QStringLiteral("decklink"), relayDevice};
 
-    const auto makeAttempt = [&](bool detect, bool withRelay) {
+    // the scopes' feed: the card's picture at the mode's raster, 10-bit - the
+    // preview then captures the card's native 10-bit 4:2:2 (as the relay
+    // does) instead of 8-bit UYVY
+    const QStringList scopeOut = scopeFeedArguments(frameMode.width, frameMode.height, 10);
+    QStringList scopeDeviceOptions = deviceOptions;
+    if (const qsizetype format = scopeDeviceOptions.indexOf(QStringLiteral("uyvy422")); format >= 0) {
+        scopeDeviceOptions[format] = QStringLiteral("yuv422p10");
+    }
+    const auto makeAttempt = [&](bool detect, bool withRelay, bool withScopes) {
         FrameFeed::Attempt attempt;
         attempt.label = detect ? QStringLiteral("input autodetect") : QStringLiteral("format %1").arg(mode.formatCode);
         if (withRelay) {
             attempt.label += QStringLiteral(" + relay to %1").arg(relayDevice);
         }
+        if (withScopes) {
+            attempt.label += QStringLiteral(" + scopes");
+        }
         attempt.arguments = inputHead;
         if (!detect && !mode.formatCode.isEmpty()) {
             attempt.arguments << QStringLiteral("-format_code") << mode.formatCode;
         }
-        attempt.arguments << (withRelay ? relayDeviceOptions : deviceOptions)
+        attempt.arguments << (withRelay ? relayDeviceOptions : withScopes ? scopeDeviceOptions : deviceOptions)
                           << QStringLiteral("-f") << QStringLiteral("decklink") << QStringLiteral("-i") << device
                           << pipeOut;
         if (withRelay) {
             attempt.arguments << relayOut;
+        }
+        if (withScopes) {
+            attempt.arguments << scopeOut;
         }
         return attempt;
     };
 
     // autodetect first (follows whatever the deck sends, like the macOS/Linux
     // preview), then the selected standard's format code; a relay variant
-    // that cannot open the output falls back to the plain preview
+    // that cannot open the output falls back to the plain preview, and one
+    // with the scopes' feed to the same without it
     QList<FrameFeed::Attempt> attempts;
-    for (const bool withRelay : relay ? QList<bool>{true, false} : QList<bool>{false}) {
-        if (autodetect) {
-            attempts << makeAttempt(true, withRelay);
-        }
-        if (!mode.formatCode.isEmpty()) {
-            attempts << makeAttempt(false, withRelay);
+    for (const bool withScopes : scopeOut.isEmpty() ? QList<bool>{false} : QList<bool>{true, false}) {
+        for (const bool withRelay : relay ? QList<bool>{true, false} : QList<bool>{false}) {
+            if (autodetect) {
+                attempts << makeAttempt(true, withRelay, withScopes);
+            }
+            if (!mode.formatCode.isEmpty()) {
+                attempts << makeAttempt(false, withRelay, withScopes);
+            }
         }
     }
     if (attempts.isEmpty()) {
@@ -1364,6 +1381,15 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     const QString name = config.value(QStringLiteral("UVC_VIDEO_DEVICE_NAME"), settings.videoDevice);
     attempt.label = QStringLiteral("UVC %1 (%2)").arg(name, Uvc::apiName(Uvc::currentApi()));
     attempt.arguments = arguments;
+    QList<FrameFeed::Attempt> attempts{attempt};
+    // the scopes' feed, at the raster the device opens at (Auto not known
+    // yet: SD 625); should the feed output not open, the preview runs without
+    const QStringList scopeArguments = scopeFeedArguments(sourceWidth > 0 ? sourceWidth : 720, sourceHeight > 0 ? sourceHeight : 576, 8);
+    if (!scopeArguments.isEmpty()) {
+        attempts.first().arguments << scopeArguments;
+        attempts.first().label += QStringLiteral(" + scopes");
+        attempts << attempt;
+    }
 
     m_previewUvc = true;
     m_previewRelaying = false;
@@ -1373,7 +1399,7 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     m_previewFrameCode.clear();
     m_previewConfig = config;
     ++m_previewGeneration;
-    m_previewFeed = startFeed(QStringLiteral("input"), {attempt}, width, height, 0);
+    m_previewFeed = startFeed(QStringLiteral("input"), attempts, width, height, 0);
     m_previewDevice = settings.videoDevice;
     if (settings.followFormat) {
         // the device switched (PAL <-> NTSC) and ffmpeg followed: the pane
@@ -1391,6 +1417,18 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
             m_uvcAutoRaster.insert(device, raster);
             QSettings().setValue(uvcRasterKey(device), raster);
             emit inputStatus(QStringLiteral("streaming (%1, now %2x%3 - followed without a restart)").arg(label).arg(rasterWidth).arg(rasterHeight));
+            // the scopes take the new standard's lines, levels and graticule
+            emit scopeSourceChanged(rasterWidth, rasterHeight);
+        });
+    }
+    if (!scopeArguments.isEmpty()) {
+        // what the device really opened at (the size it opened at last
+        // time can be the other standard)
+        FrameFeed* const feed = m_previewFeed;
+        connect(m_previewFeed, &FrameFeed::sourceRaster, this, [this, feed](int rasterWidth, int rasterHeight) {
+            if (feed == m_previewFeed) {
+                emit scopeSourceChanged(rasterWidth, rasterHeight);
+            }
         });
     }
     if (autoSize) {
@@ -1587,6 +1625,41 @@ bool BackendController::isVideoPreviewStreaming() const {
 QString BackendController::uvcRasterKey(QString device) {
     device.replace(QLatin1Char('/'), QLatin1Char('_'));
     return QStringLiteral("uvc-raster/%1").arg(device);
+}
+
+// The scopes' feed: the input's own picture to the window's ScopeFeed
+// (tcp://127.0.0.1:<port>), 4:2:2 at the capture's own depth (8-bit UVC,
+// 10-bit DeckLink: no conversion that adds nothing - 10-bit for an 8-bit
+// source cost 10% of a core more in ffmpeg), every 2nd frame. SD goes out as
+// a 720 x 576 frame with the picture's own lines at the top, unscaled
+// vertically, and the source's real size is reported (scopeSourceChanged)
+// when ffmpeg opens it and whenever it switches (PAL 576 <-> NTSC 480 / 486
+// followed live): the scopes take exactly those lines, with that standard's
+// levels. The raster the device opened at last time can be the other
+// standard (seen 2026-12-09: PAL squeezed into 480 lines and read as NTSC
+// before this). An HD picture goes out halved, fixed for the run.
+QStringList BackendController::scopeFeedArguments(int sourceWidth, int sourceHeight, int bits) {
+    if (m_scopeUrl.isEmpty() || sourceWidth <= 0 || sourceHeight <= 0) {
+        return {};
+    }
+    const QString format = bits > 8 ? QStringLiteral("yuv422p10le") : QStringLiteral("yuv422p");
+    QString filter;
+    int width = 720;
+    int height = 576;
+    if (sourceHeight <= 576 && sourceWidth <= 1024) {
+        filter = QStringLiteral("framestep=2,scale=720:'min(ih\\,576)':flags=neighbor,pad=720:576:0:0,format=%1").arg(format);
+    } else {
+        width = (sourceWidth / 2) & ~1;   // 4:2:2: an even number of samples
+        height = sourceHeight / 2;
+        filter = QStringLiteral("framestep=2,scale=%1:%2:flags=neighbor,format=%3").arg(width).arg(height).arg(format);
+    }
+    emit scopeFeedStarted(width, height, sourceWidth, sourceHeight, bits > 8 ? 10 : 8);
+    return {QStringLiteral("-map"), QStringLiteral("0:v:0"),
+            QStringLiteral("-vf"), filter,
+            QStringLiteral("-an"),
+            QStringLiteral("-f"), QStringLiteral("rawvideo"),
+            QStringLiteral("-flush_packets"), QStringLiteral("1"),
+            m_scopeUrl};
 }
 
 // "ffmpeg -h demuxer=dshow" lists the input's options, once per ffmpeg (an

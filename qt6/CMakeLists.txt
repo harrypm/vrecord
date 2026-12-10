@@ -103,6 +103,14 @@ add_executable(VrecordQt6 WIN32 MACOSX_BUNDLE
   src/ComponentStatus.cpp
   src/DeckControl.cpp
   src/UpdateManager.cpp
+  # scopes under the preview (ported from tbc-tools tbc-analyse, GPL-3.0-or-later)
+  src/scopes/ScopeTypes.cpp
+  src/scopes/WaveformScope.cpp
+  src/scopes/VectorScope.cpp
+  src/scopes/RgbParade.cpp
+  src/scopes/ScopeFeed.cpp
+  src/scopes/ScopeHub.cpp
+  src/scopes/ScopeWidgets.cpp
   ${VRECORD_BACKEND_SOURCES}
   ${VRECORD_APP_RESOURCES}
 )

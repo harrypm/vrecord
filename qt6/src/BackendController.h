@@ -124,6 +124,12 @@ public:
     bool isPreviewFollowingFormat() const { return isVideoPreviewActive() && m_previewUvc && m_previewFollowsFormat; }
     // the bundled ffmpeg's dshow input has this option (asked once per ffmpeg)
     bool ffmpegHasDshowOption(const QString& option) const;
+    // the scopes' feed (the window's ScopeFeed, tcp://127.0.0.1:<port>):
+    // the live preview also sends the input's own picture there, unscaled
+    // 4:2:2 10-bit, every 2nd frame. Empty: no feed. Takes effect at the
+    // next preview start
+    void setScopeOutput(const QString& url) { m_scopeUrl = url; }
+    QString scopeOutput() const { return m_scopeUrl; }
 
     static QString deviceForOutput(const VrecordConfig& config);
 
@@ -144,6 +150,12 @@ signals:
     // a UVC device on Auto size opened at a raster not seen before (SD / HD
     // is known now: the display aspect may follow)
     void uvcRasterLearned();
+    // a preview starts with the scopes' feed: its frames' raster, and the
+    // source's size as far as it is known before ffmpeg opens it
+    void scopeFeedStarted(int width, int height, int sourceWidth, int sourceHeight, int bits);
+    // the source's real size: when ffmpeg opened it, and when it switched
+    // (PAL 576 <-> NTSC 480 / 486 followed live)
+    void scopeSourceChanged(int sourceWidth, int sourceHeight);
     // UVC preview of an SD raster: the field order the picture shows (idet
     // single-frame votes): "tff", "bff" or "prog", once it is clear
     void uvcFieldOrderDetected(const QString& order, const QString& detail);
@@ -224,6 +236,11 @@ private:
     bool m_previewEnforced = false;   // STANDARD_ENFORCE_CHOICE: no autodetect / relaunch
     bool m_previewUvc = false;        // the preview reads a UVC device, not the card
     bool m_previewFollowsFormat = false;   // isPreviewFollowingFormat()
+    QString m_scopeUrl;                    // setScopeOutput()
+    // the scopes' feed output for a source of this raster (announced with
+    // scopeFeedStarted); empty when there is no feed
+    // bits: the capture's own depth (8: UVC 4:2:2, 10: the DeckLink card's)
+    QStringList scopeFeedArguments(int sourceWidth, int sourceHeight, int bits);
     quint64 m_previewGeneration = 0;  // previewGeneration()
     // WSS rows: the preview pipe carries the input's first 2 lines at full
     // width under the picture (PAL only); stripped before display

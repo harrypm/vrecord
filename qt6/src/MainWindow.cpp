@@ -1,6 +1,9 @@
 #include "MainWindow.h"
 #include "UvcCapture.h"
 #include "UvcControls.h"
+#include "scopes/ScopeHub.h"
+#include "scopes/ScopeRenderers.h"
+#include "scopes/ScopeWidgets.h"
 
 #include <QSysInfo>
 
@@ -462,6 +465,8 @@ MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
     // window (not in the self-test: it drives every action itself)
     if (!BackendController::testMode() && !s_cliMode) {
         startPreviewQuietly();
+        // scope pop-outs and the group window open as they were at the last close
+        QTimer::singleShot(0, this, [this] { m_scopeDock->restoreSavedWindows(); });
     }
     // indicator lights: checked in the background once the window is up
     QTimer::singleShot(300, this, &MainWindow::refreshComponents);
@@ -1739,12 +1744,45 @@ void MainWindow::buildUi() {
     inputControlRow->addWidget(new QLabel(QStringLiteral("Monitor pair"), livePreviewBox));
     inputControlRow->addWidget(m_monitorPairCombo);
     livePreviewLayout->addLayout(inputControlRow);
-    // Input Mode UVC: the device controls (input, standard, picture, signal)
-    // under the picture they change (placeUvcControls)
-    m_uvcControlsPreviewSlot = new QVBoxLayout();
-    m_uvcControlsPreviewSlot->setContentsMargins(0, 0, 0, 0);
-    livePreviewLayout->addLayout(m_uvcControlsPreviewSlot);
-    livePreviewLayout->addStretch(1);
+    // under the picture, two tabs: Device Controls (Input Mode UVC: input,
+    // standard, picture, signal - placeUvcControls) and Scopes (waveform
+    // monitor, vectorscope, RGB parade from tbc-tools / MISRC GUI)
+    m_underPreviewTabs = new QTabWidget(livePreviewBox);
+    auto* devicePage = new QWidget(m_underPreviewTabs);
+    m_uvcControlsPreviewSlot = new QVBoxLayout(devicePage);
+    m_uvcControlsPreviewSlot->setContentsMargins(0, 4, 0, 0);
+    auto* devicePageLayout = m_uvcControlsPreviewSlot;
+    m_underPreviewTabs->addTab(devicePage, QStringLiteral("Device Controls"));
+    m_scopeHub = new ScopeHub(this);
+    if (!m_scopeHub->start()) {
+        appendActivity(QStringLiteral("scopes: could not listen on 127.0.0.1 - the scopes get no picture"));
+    }
+    m_scopeDock = new ScopeDock(m_scopeHub, m_underPreviewTabs);
+    m_underPreviewTabs->addTab(m_scopeDock, QStringLiteral("Scopes"));
+    m_underPreviewTabs->setCurrentIndex(qBound(0, QSettings().value(QStringLiteral("scopes/underPreviewTab"), 1).toInt(), 1));
+    connect(m_underPreviewTabs, &QTabWidget::currentChanged, this, [](int index) {
+        QSettings().setValue(QStringLiteral("scopes/underPreviewTab"), index);
+    });
+    livePreviewLayout->addWidget(m_underPreviewTabs, 1);
+    // the device page's controls sit at its top
+    devicePageLayout->addStretch(1);
+
+    // the preview feeds the scopes (Scopes on): the next preview start
+    // carries the feed; switching it restarts a running preview
+    const auto applyScopeOutput = [this] {
+        m_backend.setScopeOutput(m_scopeDock->scopesEnabled() ? m_scopeHub->feedUrl() : QString());
+    };
+    applyScopeOutput();
+    connect(m_scopeDock, &ScopeDock::scopesEnabledChanged, this, [this, applyScopeOutput](bool on) {
+        applyScopeOutput();
+        appendActivity(on ? QStringLiteral("scopes on: the preview feeds them") : QStringLiteral("scopes off"));
+        if (m_backend.isVideoPreviewActive() && !m_backend.isShellRunning()) {
+            m_backend.stopVideoPreview();
+            startPreviewQuietly();
+        }
+    });
+    connect(&m_backend, &BackendController::scopeFeedStarted, m_scopeHub, &ScopeHub::expect);
+    connect(&m_backend, &BackendController::scopeSourceChanged, m_scopeHub, &ScopeHub::setSource);
 
     // ---- output side, laid out like the input side: caption, picture with
     // its meters (level with the input picture), transport under it, then
@@ -3285,10 +3323,15 @@ void MainWindow::placeUvcControls() {
         QVBoxLayout* other = onPreview ? m_uvcControlsTabSlot : m_uvcControlsPreviewSlot;
         if (want->indexOf(m_uvcControls) < 0) {
             other->removeWidget(m_uvcControls);
-            want->addWidget(m_uvcControls);   // reparents it to that tab
+            want->insertWidget(0, m_uvcControls);   // reparents it to that tab, at the top
         }
     }
     m_uvcControls->setVisible(m_uvcControlsTabSlot->indexOf(m_uvcControls) >= 0 || uvcMode);
+    // under the preview the Device Controls tab is there for Input Mode UVC;
+    // the Scopes tab always
+    if (m_underPreviewTabs) {
+        m_underPreviewTabs->setTabVisible(0, uvcMode);
+    }
 }
 
 void MainWindow::onUvcFieldOrder(const QString& order, const QString& detail) {
@@ -3819,6 +3862,17 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
     removeScratch();
     m_config = VrecordConfig::load(QStringLiteral("vrecord"), scratch);
     populateFromConfig();
+    // the scopes show 75% colour bars (no capture runs here); the user's
+    // scope settings (QSettings scopes/...) are put back afterwards
+    QHash<QString, QVariant> userScopeSettings;
+    {
+        QSettings settings;
+        settings.beginGroup(QStringLiteral("scopes"));
+        for (const QString& key : settings.allKeys()) {
+            userScopeSettings.insert(key, settings.value(key));
+        }
+    }
+    m_scopeHub->inject(Scopes::colourBars(720, 576, 625));
     // neutral sample values, so the derived fields (output filename,
     // warnings) look like a real session
     // a folder that exists on every install and belongs to no user
@@ -3928,6 +3982,27 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
             was->setChecked(true);
         }
         placeUvcControls();
+    }
+    // the scopes' group window, Quad
+    m_scopeDock->openGroupWindow();
+    if (ScopeGroupWindow* group = m_scopeDock->groupWindow()) {
+        group->setLayoutMode(2);
+        group->resize(1280, 760);
+        settle();
+        settle();
+        const QString path = QDir(folder).filePath(QStringLiteral("vrecord-qt6-08-scopes.png"));
+        if (group->grab().save(path)) {
+            saved << path;
+        }
+        group->close();
+        settle();
+    }
+    {
+        QSettings settings;
+        settings.remove(QStringLiteral("scopes"));
+        for (auto it = userScopeSettings.cbegin(); it != userScopeSettings.cend(); ++it) {
+            settings.setValue(QStringLiteral("scopes/") + it.key(), it.value());
+        }
     }
     m_autosaveTimer->stop();
     removeScratch();
@@ -4474,6 +4549,37 @@ QStringList MainWindow::runSelfTest() {
                       && busy.contains(QStringLiteral("\nCould not run graph"))
                       && missing.startsWith(QStringLiteral("The video device \"GV-USB2 Composite\" is not connected")),
                   busy + QStringLiteral(" | ") + missing);
+        }
+        {
+            // scopes (tbc-analyse's maths on a decoded 4:2:2 picture): 75%
+            // colour bars land on the vectorscope's 75% targets; the waveform
+            // monitor reads 75% white at 75 IRE (PAL) and puts NTSC black at
+            // 7.5 IRE; every scope draws an image of the size asked
+            const Scopes::Frame bars = Scopes::colourBars(720, 576, 625, 0.75);
+            static const int rgb[7][3] = {{1, 1, 1}, {1, 1, 0}, {0, 1, 1}, {0, 1, 0}, {1, 0, 1}, {1, 0, 0}, {0, 0, 1}};
+            double worst = 0.0;
+            for (int bar = 1; bar < 7; ++bar) {
+                const int x = (2 * bar + 1) * 720 / 14;   // the bar's middle
+                const QPointF point = Scopes::vectorscopePoint(bars.cbLine(0)[x / 2], bars.crLine(0)[x / 2], 625);
+                const QPointF target = Scopes::vectorscopeTarget(0.75 * rgb[bar][0], 0.75 * rgb[bar][1], 0.75 * rgb[bar][2], 625);
+                worst = std::max(worst, std::hypot(point.x() - target.x(), point.y() - target.y()));
+            }
+            const double white75 = Scopes::waveformIre(bars.yLine(0)[720 / 14], 625);
+            const double ntscBlack = Scopes::waveformIre(64, 525);
+            QStringList sizes;
+            bool drawn = true;
+            for (int i = 0; i < Scopes::kTypeCount; ++i) {
+                Scopes::Settings settings;
+                settings.type = Scopes::Type(i);
+                settings.palette = palette();
+                const QImage image = Scopes::render(bars, settings, QSize(640, 360));
+                drawn = drawn && !image.isNull() && image.width() <= 640 && image.height() <= 360 && image.width() >= 300;
+                sizes << QStringLiteral("%1 %2x%3").arg(Scopes::typeKey(settings.type)).arg(image.width()).arg(image.height());
+            }
+            check(QStringLiteral("Scopes: 75% bars on the vectorscope targets, waveform levels, every scope drawn"),
+                  worst <= 3.0 && std::abs(white75 - 75.0) <= 0.5 && std::abs(ntscBlack - 7.5) <= 0.2 && drawn,
+                  QStringLiteral("worst target miss %1 px of 1024; 75% white %2 IRE; NTSC black %3 IRE; %4")
+                      .arg(worst, 0, 'f', 2).arg(white75, 0, 'f', 2).arg(ntscBlack, 0, 'f', 2).arg(sizes.join(QStringLiteral(", "))));
         }
         {
             // the counters: the bundled face at one pixel size on every

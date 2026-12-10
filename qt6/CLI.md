@@ -56,7 +56,9 @@ The exit code is 0 when every step passed and 1 otherwise. Options are parsed be
 | `record [SECONDS]` | Record | Records for SECONDS (or the configured recording time), then checks the result. With Input Mode Audio it checks a WAV / FLAC with no video, the codec and bit depth, sample rate and channels. |
 | `passthrough SECONDS` | Passthrough | Stopped after SECONDS, as closing its window does. |
 | `audio-check SECONDS` | Audio Check | Same. |
-| `preview SECONDS` | Start Preview | Fails when no frame arrives, or when the DeckLink card reports no signal on its input (the GUI shows NO INPUT SIGNAL over the pane). |
+| `preview SECONDS` | Start Preview | Fails when no frame arrives, or when the DeckLink card reports no signal on its input (the GUI shows NO INPUT SIGNAL over the pane). With no frames it prints the preview's last status (why it did not start). |
+| `scopes SECONDS` | Scopes tab | The preview with the scopes' feed (Scopes on) for SECONDS: fails when no scope frame arrives. Prints the last frame's raster, line standard and Y / Cb / Cr ranges (10-bit codes), and saves one image of each scope (`scope-waveform.png`, `scope-vectorscope.png`, `scope-parade.png`) in the recording folder. |
+| `scope-settings [NAME=VALUE...]` | Scopes tab, its pop-outs, the group window | List, or set by name: `enabled=on`, `group=open`, `group.layout=quad`, and per panel (`mini`, `group1`-`group4`) `PANEL.type=vectorscope`, `PANEL.popped=on` and each scope's settings (`mini.wfmUnits=mv`, `group2.vecGraticule=both`, `group3.paradeChannel=g` ...). |
 | `play-file [FILE] [SECONDS]` | Play File to Output | |
 | `pause` | play / pause | |
 | `step FRAMES` | step buttons | `-100`, `-1`, `1`, `100`, or any count. |

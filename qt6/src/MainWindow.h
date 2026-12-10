@@ -241,6 +241,10 @@ private:
     class QVBoxLayout* m_uvcControlsPreviewSlot = nullptr;
     class QVBoxLayout* m_uvcControlsTabSlot = nullptr;
     int m_uvcFollowAnnounced = 0;   // lines last announced as followed live
+    // under the input preview: Device Controls (Input Mode UVC) | Scopes
+    QTabWidget* m_underPreviewTabs = nullptr;
+    class ScopeHub* m_scopeHub = nullptr;     // the scopes' feed and render thread
+    class ScopeDock* m_scopeDock = nullptr;   // the Scopes tab
     QList<Uvc::Mode> m_uvcModes;
     QString m_uvcModesDevice;                 // the device m_uvcModes belong to
     bool m_uvcListed = false;                 // devices enumerated once

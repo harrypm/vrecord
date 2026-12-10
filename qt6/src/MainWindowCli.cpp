@@ -22,6 +22,9 @@
 #include "UvcCapture.h"
 #include "UvcControls.h"
 #include "VrecordOptions.h"
+#include "scopes/ScopeHub.h"
+#include "scopes/ScopeRenderers.h"
+#include "scopes/ScopeWidgets.h"
 
 #include <QAbstractButton>
 #include <QAbstractItemView>
@@ -493,6 +496,8 @@ const CommandHelp kCommands[] = {
     {"passthrough", "passthrough SECONDS", "Passthrough for SECONDS"},
     {"audio-check", "audio-check SECONDS", "Audio Check for SECONDS"},
     {"preview", "preview SECONDS", "the live input preview for SECONDS: frames received"},
+    {"scopes", "scopes SECONDS", "the preview with the scopes' feed for SECONDS: frames and levels received, and one image of each scope saved in the recording folder"},
+    {"scope-settings", "scope-settings [NAME=VALUE...]", "the scopes: list every setting, or set by name (enabled, group, group.layout, PANEL.SETTING and PANEL.popped; PANEL = mini, group1-group4)"},
     {"play-file", "play-file [FILE] [SECONDS]", "Play File to Output (for SECONDS, then stopped)"},
     {"pause", "pause", "the playout's pause / resume button"},
     {"step", "step FRAMES", "the playout step buttons (-100, -1, 1, 100 ...)"},
@@ -567,7 +572,9 @@ QStringList MainWindow::cliParityProblems() {
         bool inner = false;
         for (QWidget* p = w->parentWidget(); p && p != this; p = p->parentWidget()) {
             if (qobject_cast<QComboBox*>(p) || qobject_cast<QAbstractSpinBox*>(p) || qobject_cast<QAbstractItemView*>(p)
-                || p->inherits("QTabBar") || (p == m_uvcControls && w->property("cliAction").toString().isEmpty())) {
+                || p->inherits("QTabBar") || (p == m_uvcControls && w->property("cliAction").toString().isEmpty())
+                // the scope panels' controls: scope-settings lists and sets them by name
+                || (p == m_scopeDock && w->property("cliAction").toString().isEmpty())) {
                 inner = true;
                 break;
             }
@@ -1052,6 +1059,111 @@ int MainWindow::cliCommand(const QStringList& command, QJsonObject* step) {
         step->insert(QStringLiteral("video"), video);
         return finish(0);
     }
+    if (name == QLatin1String("scope-settings")) {
+        // command-line parity for the Scopes tab, its pop-outs and the group window
+        static const QStringList panels{QStringLiteral("mini"), QStringLiteral("group1"), QStringLiteral("group2"), QStringLiteral("group3"),
+                                        QStringLiteral("group4")};
+        static const QStringList layouts{QStringLiteral("single"), QStringLiteral("split"), QStringLiteral("quad")};
+        // a group place not yet used starts as the group window makes it
+        const auto defaultType = [](const QString& panel) {
+            return panel == QStringLiteral("group2") ? Scopes::Type::Vectorscope
+                   : panel == QStringLiteral("group3") ? Scopes::Type::RgbParade
+                                                       : Scopes::Type::Waveform;
+        };
+        bool onOff = false;
+        const auto parseOnOff = [&onOff](const QString& v) {
+            const QString value = v.trimmed().toLower();
+            onOff = value == QStringLiteral("on") || value == QStringLiteral("1") || value == QStringLiteral("open") || value == QStringLiteral("true");
+            return onOff || value == QStringLiteral("off") || value == QStringLiteral("0") || value == QStringLiteral("closed")
+                   || value == QStringLiteral("false");
+        };
+        for (const QString& pair : args) {
+            const int eq = pair.indexOf(QLatin1Char('='));
+            if (eq <= 0) {
+                return failWith(QStringLiteral("NAME=VALUE (got \"%1\")").arg(pair));
+            }
+            const QString key = pair.left(eq).trimmed();
+            const QString value = pair.mid(eq + 1).trimmed();
+            if (key == QStringLiteral("enabled")) {
+                if (!parseOnOff(value)) {
+                    return failWith(QStringLiteral("enabled: on or off"));
+                }
+                m_scopeDock->setScopesEnabled(onOff);
+            } else if (key == QStringLiteral("group")) {
+                if (!parseOnOff(value)) {
+                    return failWith(QStringLiteral("group: open or closed"));
+                }
+                onOff ? m_scopeDock->openGroupWindow() : m_scopeDock->closeGroupWindow();
+            } else if (key == QStringLiteral("group.layout")) {
+                const int mode = layouts.indexOf(value.toLower());
+                if (mode < 0) {
+                    return failWith(QStringLiteral("group.layout: single / split / quad"));
+                }
+                QSettings().setValue(QStringLiteral("scopes/group/layout"), mode);
+                if (m_scopeDock->groupWindow()) {
+                    m_scopeDock->groupWindow()->setLayoutMode(mode);
+                }
+            } else {
+                const int dot = key.indexOf(QLatin1Char('.'));
+                const QString panel = key.left(dot);
+                const QString setting = key.mid(dot + 1);
+                if (dot <= 0 || !panels.contains(panel)) {
+                    return failWith(QStringLiteral("no scope setting \"%1\" (PANEL.SETTING, PANEL = %2)").arg(key, panels.join(QStringLiteral(", "))));
+                }
+                ScopeSlotHost* host = m_scopeDock->host(panel);
+                if (setting == QStringLiteral("popped")) {
+                    if (!host) {
+                        return failWith(QStringLiteral("%1 is in the group window: open it first (group=open)").arg(panel));
+                    }
+                    if (!parseOnOff(value)) {
+                        return failWith(QStringLiteral("%1.popped: on or off").arg(panel));
+                    }
+                    onOff ? host->popOut() : host->restore();
+                    continue;
+                }
+                Scopes::Settings settings;
+                if (host) {
+                    settings = host->scopeSlot()->settings();
+                } else {
+                    settings.type = defaultType(panel);
+                    settings.load(QStringLiteral("scopes/%1").arg(panel));
+                }
+                QString error;
+                if (!settings.set(setting, value, &error)) {
+                    return failWith(QStringLiteral("%1: %2").arg(panel, error));
+                }
+                if (host) {
+                    host->scopeSlot()->applySettings(settings);
+                } else {
+                    settings.save(QStringLiteral("scopes/%1").arg(panel));
+                }
+            }
+        }
+        QStringList lines;
+        lines << QStringLiteral("enabled=%1  (on / off)").arg(m_scopeDock->scopesEnabled() ? QStringLiteral("on") : QStringLiteral("off"))
+              << QStringLiteral("group=%1  (open / closed)").arg(m_scopeDock->groupWindow() ? QStringLiteral("open") : QStringLiteral("closed"))
+              << QStringLiteral("group.layout=%1  (single / split / quad)")
+                     .arg(layouts.value(QSettings().value(QStringLiteral("scopes/group/layout"), 2).toInt()));
+        for (const QString& panel : panels) {
+            ScopeSlotHost* host = m_scopeDock->host(panel);
+            Scopes::Settings settings;
+            if (host) {
+                settings = host->scopeSlot()->settings();
+                lines << QStringLiteral("%1.popped=%2  (on / off)").arg(panel, host->isPoppedOut() ? QStringLiteral("on") : QStringLiteral("off"));
+            } else {
+                settings.type = defaultType(panel);
+                settings.load(QStringLiteral("scopes/%1").arg(panel));
+            }
+            for (const QString& line : settings.describe()) {
+                lines << QStringLiteral("%1.%2").arg(panel, line);
+            }
+        }
+        for (const QString& line : lines) {
+            out(QStringLiteral("  %1").arg(line));
+        }
+        step->insert(QStringLiteral("settings"), QJsonArray::fromStringList(lines));
+        return finish(0);
+    }
     if (name == QLatin1String("uvc-controls") || name == QLatin1String("uvc-reset")) {
         if (!m_uvcListed) {
             refreshUvcDevices();
@@ -1095,6 +1207,64 @@ int MainWindow::cliCommand(const QStringList& command, QJsonObject* step) {
     if (name == QLatin1String("wait")) {
         cliWait(seconds);
         return finish(0);
+    }
+    if (name == QLatin1String("scopes")) {
+        if (seconds <= 0) {
+            return failWith(QStringLiteral("scopes SECONDS"));
+        }
+        // the preview with the feed (Scopes on), for SECONDS
+        if (!m_scopeDock->scopesEnabled()) {
+            m_scopeDock->setScopesEnabled(true);   // restarts a running preview with the feed
+        }
+        const bool started = !m_backend.isVideoPreviewActive();
+        if (started) {
+            togglePreview();
+        }
+        const quint64 before = m_scopeHub->framesReceived();
+        cliWait(seconds);
+        const quint64 received = m_scopeHub->framesReceived() - before;
+        Scopes::Frame frame;
+        const bool haveFrame = m_scopeHub->currentFrame(&frame) && frame.isValid();
+        if (started && m_backend.isVideoPreviewActive()) {
+            togglePreview();
+        }
+        // the frame's levels as received (10-bit codes): hard data next to the images
+        QString levels = QStringLiteral("no frame");
+        if (haveFrame) {
+            const auto range = [](const std::vector<uint16_t>& plane) {
+                const auto [lo, hi] = std::minmax_element(plane.cbegin(), plane.cend());
+                double sum = 0.0;
+                for (const uint16_t v : plane) {
+                    sum += v;
+                }
+                return QStringLiteral("%1-%2 (mean %3)").arg(*lo).arg(*hi).arg(sum / std::max<size_t>(1, plane.size()), 0, 'f', 1);
+            };
+            levels = QStringLiteral("%1x%2, %3 lines; Y %4, Cb %5, Cr %6")
+                         .arg(frame.width).arg(frame.height).arg(frame.lines)
+                         .arg(range(frame.y), range(frame.cb), range(frame.cr));
+        }
+        // one image of each scope (default settings) in the recording folder
+        QStringList saved;
+        const QString dir = m_config.value(QStringLiteral("DIR"));
+        for (int i = 0; i < Scopes::kTypeCount && haveFrame; ++i) {
+            Scopes::Settings settings;
+            settings.type = Scopes::Type(i);
+            settings.palette = palette();
+            const QSize size = settings.type == Scopes::Type::Vectorscope ? QSize(720, 720) : QSize(960, 540);
+            const QString path = QDir(dir).filePath(QStringLiteral("scope-%1.png").arg(Scopes::typeKey(settings.type)));
+            if (Scopes::render(frame, settings, size).save(path)) {
+                saved << QDir::toNativeSeparators(path);
+                out(QStringLiteral("  %1").arg(QDir::toNativeSeparators(path)));
+            }
+        }
+        Checks checks;
+        checks.add(QStringLiteral("scope frames"), received > 0, QStringLiteral("%1 frames - %2").arg(received).arg(levels));
+        checks.add(QStringLiteral("scope images"), saved.size() == Scopes::kTypeCount, QStringLiteral("%1 saved").arg(saved.size()));
+        step->insert(QStringLiteral("frames"), qint64(received));
+        step->insert(QStringLiteral("levels"), levels);
+        step->insert(QStringLiteral("images"), QJsonArray::fromStringList(saved));
+        step->insert(QStringLiteral("checks"), checks.list);
+        return finish(checks.ok ? 0 : 1);
     }
     if (name == QLatin1String("preview")) {
         if (seconds <= 0) {
