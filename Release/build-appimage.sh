@@ -68,7 +68,7 @@ chmod 755 "$APPDIR/AppRun"
 
 # --- linuxdeploy ---
 LINUXDEPLOY_URL="https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20240109-1/linuxdeploy-x86_64.AppImage"
-curl -fL "$LINUXDEPLOY_URL" -o /tmp/linuxdeploy
+curl -fL --retry 5 --retry-delay 10 --retry-all-errors "$LINUXDEPLOY_URL" -o /tmp/linuxdeploy
 chmod +x /tmp/linuxdeploy
 export OUTPUT="$ARTIFACTS/vrecord-gtk_${VERSION}_linux_x86_64.AppImage"
 export ARCH=x86_64
@@ -84,7 +84,7 @@ export APPIMAGE_EXTRACT_AND_RUN=1
 #     rewrite their search paths ---
 bash "$RELEASE_DIR/linux-bundle-tools.sh" "$APPDIR/usr"
 
-curl -fL https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage -o /tmp/appimagetool
+curl -fL --retry 5 --retry-delay 10 --retry-all-errors https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage -o /tmp/appimagetool
 chmod +x /tmp/appimagetool
 /tmp/appimagetool --no-appstream "$APPDIR" "$OUTPUT"
 
