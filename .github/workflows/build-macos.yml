@@ -57,7 +57,8 @@ jobs:
           # (idle3.15, pip3.15 ...), Homebrew's prefix there: Homebrew's own
           # python@3.x (a qtbase dependency) then could not link and the whole
           # install failed ("Could not symlink bin/idle3.15")
-          if [ "$(brew --prefix)" = /usr/local ] ; then
+          # (GitHub's throwaway runners only: a self-hosted Mac is someone's machine)
+          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "$(brew --prefix)" = /usr/local ] ; then
             find /usr/local/bin -maxdepth 1 -type l -lname '*Library/Frameworks/Python.framework*' -print -delete || true
           fi
           brew install --overwrite bison flex texinfo libxml2 libxslt automake autoconf
