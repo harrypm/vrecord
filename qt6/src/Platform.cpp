@@ -134,10 +134,23 @@ QStringList toolDirs(const QString& packageRoot) {
     dirs = appendUnique(dirs, QDir(packageRoot).filePath(QStringLiteral("../lib/vrecord/bin")));
     // the macOS .app: the script in Contents/MacOS, the tools in Contents/Resources/bin
     dirs = appendUnique(dirs, QDir(packageRoot).filePath(QStringLiteral("../Resources/bin")));
-    dirs = appendUnique(dirs, QStringLiteral("/usr/local/lib/vrecord/bin"));
 #endif
     return dirs;
 }
+
+namespace {
+// a system-wide vrecord .pkg install's tools: a fallback AFTER the PATH, so an
+// older install (an ffmpeg-ma without avfoundation) never wins over the tools
+// a run puts on its PATH (CI's freshly built ones, a developer's own)
+QString systemToolDir() {
+#ifdef Q_OS_WIN
+    return {};
+#else
+    const QString dir = QStringLiteral("/usr/local/lib/vrecord/bin");
+    return QFileInfo(dir).isDir() ? dir : QString();
+#endif
+}
+}  // namespace
 
 QString resourcesDir(const QString& packageRoot) {
     for (const QString& candidate : {QDir(packageRoot).filePath(QStringLiteral("Resources")),
@@ -176,8 +189,12 @@ QString findTool(const QString& packageRoot, const QStringList& baseNames) {
     fallback << QStringLiteral("/opt/homebrew/bin") << QStringLiteral("/usr/local/bin")
              << QStringLiteral("/home/linuxbrew/.linuxbrew/bin") << QStringLiteral("/usr/bin");
 #endif
+    const QString systemDir = systemToolDir();
     for (const QString& base : baseNames) {
         QString found = QStandardPaths::findExecutable(exe(base));
+        if (found.isEmpty() && !systemDir.isEmpty()) {
+            found = QStandardPaths::findExecutable(exe(base), {systemDir});
+        }
         if (found.isEmpty() && !fallback.isEmpty()) {
             found = QStandardPaths::findExecutable(exe(base), fallback);
         }
@@ -208,6 +225,11 @@ QString childPath(const QString& packageRoot, const QString& currentPath) {
 #ifdef Q_OS_WIN
     return parts.join(QLatin1Char(';'));
 #else
+    // a system-wide vrecord .pkg install: after the PATH (see systemToolDir)
+    const QString systemDir = systemToolDir();
+    if (!systemDir.isEmpty() && !currentPath.split(QLatin1Char(':')).contains(systemDir)) {
+        parts << systemDir;
+    }
     // Finder / desktop launches: keep the package managers' tools reachable
     for (const QString& dir : {QStringLiteral("/opt/homebrew/bin"), QStringLiteral("/usr/local/bin"),
                                QStringLiteral("/home/linuxbrew/.linuxbrew/bin"), QStringLiteral("/usr/bin"), QStringLiteral("/bin")}) {
