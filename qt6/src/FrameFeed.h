@@ -27,6 +27,11 @@ public:
     struct Attempt {
         QString label;
         QStringList arguments;
+        // a program whose output is ffmpeg's input (its stdout piped to
+        // ffmpeg's stdin; ffmpeg reads pipe:0): the GV-USB2 direct's
+        // gvusb2-capture. Its messages join ffmpeg's; it ends with ffmpeg
+        QString sourceProgram;
+        QStringList sourceArguments;
     };
 
     FrameFeed(const QString& program, const QList<Attempt>& attempts, int width, int height, QObject* parent = nullptr);
@@ -70,6 +75,7 @@ protected:
 private:
     void deliver(const QImage& frame);
     void appendStderr(const QByteArray& data);
+    void appendSourceMessages(const QByteArray& data);
     void log(const QString& line) const;
 
     const QString m_program;

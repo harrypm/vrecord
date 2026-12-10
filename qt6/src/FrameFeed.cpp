@@ -191,6 +191,28 @@ void FrameFeed::appendStderr(const QByteArray& data) {
     }
 }
 
+// a source process's messages: whole lines into the tail (the reason an
+// attempt ended can be one of them) and the feed log - not through the
+// ffmpeg parser, whose partial line they would split
+void FrameFeed::appendSourceMessages(const QByteArray& data) {
+    if (data.isEmpty()) {
+        return;
+    }
+    for (const QByteArray& line : data.split('\n')) {
+        if (!line.trimmed().isEmpty()) {
+            log(QStringLiteral("  %1").arg(QString::fromUtf8(line.trimmed())));
+        }
+    }
+    QMutexLocker lock(&m_mutex);
+    m_stderrTail.append(data);
+    if (!data.endsWith('\n')) {
+        m_stderrTail.append('\n');
+    }
+    if (m_stderrTail.size() > 16384) {
+        m_stderrTail = m_stderrTail.right(16384);
+    }
+}
+
 void FrameFeed::log(const QString& line) const {
     if (m_logPath.isEmpty()) {
         return;
@@ -242,16 +264,44 @@ void FrameFeed::run() {
         QProcess process;
         Platform::prepareChild(&process);
         process.setProcessChannelMode(QProcess::SeparateChannels);
-        process.setStandardInputFile(QProcess::nullDevice());
-        QStringList quoted;
-        for (const QString& argument : attempt.arguments) {
-            quoted << (argument.contains(QLatin1Char(' ')) || argument.isEmpty() ? QStringLiteral("\"%1\"").arg(argument) : argument);
+        // a source process: its stdout is ffmpeg's stdin
+        QProcess source;
+        const bool piped = !attempt.sourceProgram.isEmpty();
+        if (piped) {
+            Platform::prepareChild(&source);
+            source.setProcessChannelMode(QProcess::SeparateChannels);
+            source.setStandardInputFile(QProcess::nullDevice());
+            source.setStandardOutputProcess(&process);
+            // its stdout goes to ffmpeg: what is read here is its messages
+            source.setReadChannel(QProcess::StandardError);
+        } else {
+            process.setStandardInputFile(QProcess::nullDevice());
         }
-        log(QStringLiteral("[%1] start: %2 %3").arg(attempt.label, m_program, quoted.join(QLatin1Char(' '))));
+        const auto quote = [](const QStringList& arguments) {
+            QStringList quoted;
+            for (const QString& argument : arguments) {
+                quoted << (argument.contains(QLatin1Char(' ')) || argument.isEmpty() ? QStringLiteral("\"%1\"").arg(argument) : argument);
+            }
+            return quoted.join(QLatin1Char(' '));
+        };
+        if (piped) {
+            log(QStringLiteral("[%1] source: %2 %3").arg(attempt.label, attempt.sourceProgram, quote(attempt.sourceArguments)));
+            source.start(attempt.sourceProgram, attempt.sourceArguments);
+            if (!source.waitForStarted(5000)) {
+                lastMessage = QStringLiteral("could not start %1").arg(attempt.sourceProgram);
+                emit attemptFailed(attempt.label, lastMessage);
+                continue;
+            }
+        }
+        log(QStringLiteral("[%1] start: %2 %3").arg(attempt.label, m_program, quote(attempt.arguments)));
         process.start(m_program, attempt.arguments);
         if (!process.waitForStarted(5000)) {
             lastMessage = QStringLiteral("could not start %1").arg(m_program);
             emit attemptFailed(attempt.label, lastMessage);
+            if (piped) {
+                source.kill();
+                source.waitForFinished(3000);
+            }
             continue;
         }
         m_pid = process.processId();
@@ -262,6 +312,12 @@ void FrameFeed::run() {
         QByteArray buffer;
         bool hadFrames = false;
         while (!m_stopRequested) {
+            if (piped) {
+                // the source's messages (why it could not open the device),
+                // as they come: this thread has no event loop to read them
+                source.waitForReadyRead(0);
+                appendSourceMessages(source.readAllStandardError());
+            }
             if (!process.waitForReadyRead(50)) {
                 appendStderr(process.readAllStandardError());
                 if (process.state() == QProcess::NotRunning) {
@@ -295,6 +351,17 @@ void FrameFeed::run() {
             buffer.remove(0, offset);
         }
 
+        if (piped) {
+            // the source first: it ends by itself once ffmpeg is gone, but
+            // only at its next write. Asked to stop, it lets the device go
+            // cleanly (SIGTERM); killed after a second if it does not
+            source.terminate();
+            if (!source.waitForFinished(1000)) {
+                source.kill();
+                source.waitForFinished(1000);
+            }
+            appendSourceMessages(source.readAllStandardError());
+        }
         if (m_stopRequested) {
             log(QStringLiteral("[%1] stopped after %2 frames").arg(attempt.label).arg(m_framesReceived.load()));
             process.kill();

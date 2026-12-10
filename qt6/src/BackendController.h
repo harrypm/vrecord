@@ -108,6 +108,10 @@ public:
     // audio capture devices, and the modes a video device lists
     bool listUvcDevices(QList<Uvc::Device>* video, QList<Uvc::Device>* audio, QString* errorMessage = nullptr) const;
     QList<Uvc::Mode> listUvcModes(const QString& videoDevice) const;
+    // the GV-USB2 direct (macOS): gvusb2-capture, empty when not found
+    QString gvusb2CapturePath() const;
+    // sticks plugged in, counted without opening one (0: none or no tool)
+    int gvusb2DirectCount() const;
     QString ffmpegDeviceList() const;   // ffmpeg -devices
     static Uvc::Settings uvcSettings(const VrecordConfig& config);
     bool stopVideoPreview();

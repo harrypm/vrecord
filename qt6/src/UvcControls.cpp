@@ -1,4 +1,5 @@
 #include "UvcControls.h"
+#include "UvcCapture.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -48,6 +49,18 @@ enum : int {
     V4L2_CTRL_TYPE_CTRL_CLASS = 6,
     V4L2_CTRL_TYPE_INTEGER_MENU = 9,
 };
+#endif
+
+#ifdef Q_OS_MACOS
+namespace {
+// the GV-USB2 direct's controls (Uvc::kGvusb2Controls), by index: the ids
+// clear of V4L2's and DirectShow's
+constexpr quint32 kGvusb2Base = 0x2000;
+
+QString gvusb2InputName(bool svideo) {
+    return svideo ? QStringLiteral("S-Video") : QStringLiteral("Composite");
+}
+}  // namespace
 #endif
 
 #ifdef Q_OS_WIN
@@ -263,6 +276,10 @@ struct UvcControls::Use {
         filter->QueryInterface(IID_IAMCrossbar, &c->m_dsCrossbar);
         c->m_dsFilter = filter;
         ok = opened = true;
+#elif defined(Q_OS_MACOS)
+        // the GV-USB2 direct: nothing to open (files); AVFoundation devices
+        // show no controls
+        ok = Uvc::isGvusb2Direct(c->m_device);
 #endif
     }
     ~Use() {
@@ -417,6 +434,23 @@ UvcControls::UvcControls(QWidget* parent) : QGroupBox(QStringLiteral("Device con
         }
         refreshStatus();
     });
+#elif defined(Q_OS_MACOS)
+    // the GV-USB2 direct: its input in the shared controls file, which a
+    // running capture follows within 250 ms
+    connect(m_inputCombo, qOverload<int>(&QComboBox::activated), this, [this](int index) {
+        if (!m_present || m_updating || !Uvc::isGvusb2Direct(m_device)) {
+            return;
+        }
+        Uvc::Gvusb2Controls controls = Uvc::gvusb2LoadControls();
+        controls.svideo = m_inputCombo->itemData(index).toInt() == 1;
+        QString error;
+        if (!Uvc::gvusb2SaveControls(controls, &error)) {
+            emit message(QStringLiteral("UVC input %1: %2").arg(m_inputCombo->itemText(index), error));
+        } else {
+            emit message(QStringLiteral("UVC input: %1").arg(m_inputCombo->itemText(index)));
+        }
+        refreshStatus();
+    });
 #endif
     setDevice(QString());
 }
@@ -496,6 +530,14 @@ void UvcControls::setDevice(const QString& device) {
             m_present = true;
         }
     }
+#elif defined(Q_OS_MACOS)
+    // the GV-USB2 direct: its settings are the shared file's, there whether
+    // or not the stick is plugged in (a capture applies them)
+    m_gvusb2Lines = 0;
+    if (Uvc::isGvusb2Direct(device)) {
+        m_card = QStringLiteral("GV-USB2");
+        m_present = true;
+    }
 #endif
     rebuild();
     if (m_present) {
@@ -543,6 +585,11 @@ void UvcControls::tryReconnect() {
     emit message(QStringLiteral("UVC %1: device back").arg(m_card));
     rebuild();
     applySaved();
+#elif defined(Q_OS_MACOS)
+    if (Uvc::isGvusb2Direct(m_device)) {
+        m_present = true;
+        rebuild();
+    }
 #endif
 }
 
@@ -567,13 +614,17 @@ void UvcControls::rebuild() {
     m_standardCombo->setEnabled(false);
     m_resetButton->setEnabled(false);
     bool open = m_present;
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     Use use(this);   // one open for the whole rebuild
     open = open && use.ok;
 #endif
     if (!open) {
         m_present = false;
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#if defined(Q_OS_MACOS)
+        m_status->setText(m_device.isEmpty() ? QStringLiteral("Choose a video device to see its controls.")
+                                             : QStringLiteral("AVFoundation gives no controls for this device "
+                                                              "(the GV-USB2 has them: input, picture and signal)."));
+#elif defined(Q_OS_LINUX) || defined(Q_OS_WIN)
         m_status->setText(m_device.isEmpty() ? QStringLiteral("Choose a video device to see its controls.")
                                              : QStringLiteral("<span style='color:#e0a030'>&#9679; Device not available</span> - "
                                                               "unplugged, or its driver is being reloaded. Waiting for it to come back."));
@@ -706,6 +757,36 @@ void UvcControls::rebuild() {
         }
     }
     m_resetButton->setEnabled(!m_controls.isEmpty());
+#elif defined(Q_OS_MACOS)
+    // the GV-USB2 direct: its two inputs; the standard is the capture's
+    // (the UVC size and rate, or on Auto the source's): shown, not chosen
+    {
+        QSignalBlocker block(m_inputCombo);
+        m_inputCombo->addItem(gvusb2InputName(false), 0);
+        m_inputCombo->addItem(gvusb2InputName(true), 1);
+        m_inputCombo->setEnabled(true);
+    }
+    {
+        QSignalBlocker block(m_standardCombo);
+        m_standardCombo->addItem(QStringLiteral("NTSC"), 525);
+        m_standardCombo->addItem(QStringLiteral("PAL"), 625);
+        m_standardCombo->setCurrentIndex(-1);   // not known before a capture
+        m_standardCombo->setEnabled(false);
+        m_standardCombo->setToolTip(QStringLiteral("The GV-USB2 captures in the standard of the UVC size and rate;\n"
+                                                   "with both on Auto, in the source's (and it follows a change)."));
+    }
+    for (int i = 0; i < Uvc::kGvusb2ControlCount; ++i) {
+        const Uvc::Gvusb2Control& info = Uvc::kGvusb2Controls[i];
+        Control control;
+        control.id = kGvusb2Base + quint32(i);
+        control.type = V4L2_CTRL_TYPE_INTEGER;
+        control.name = QString::fromLatin1(info.label);
+        control.minimum = 0;
+        control.maximum = info.maximum;
+        control.defaultValue = info.defaultValue;
+        addControl(control, {});
+    }
+    m_resetButton->setEnabled(true);
 #endif
     m_updating = false;
     refreshValues();
@@ -714,7 +795,7 @@ void UvcControls::rebuild() {
 
 void UvcControls::addControl(Control control, const QList<QPair<int, QString>>& menu) {
     const int row = m_grid->rowCount();
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     const quint32 id = control.id;
     switch (control.type) {
     case V4L2_CTRL_TYPE_CTRL_CLASS: {
@@ -840,6 +921,20 @@ void UvcControls::setControl(quint32 id, int value, bool remember) {
         QSettings().setValue(QStringLiteral("%1/%2").arg(settingsGroup()).arg(id), value);
     }
     refreshValues();
+#elif defined(Q_OS_MACOS)
+    // the GV-USB2 direct: into the shared file (kept there: no QSettings)
+    Q_UNUSED(remember)
+    const int index = int(id - kGvusb2Base);
+    if (!m_present || index < 0 || index >= Uvc::kGvusb2ControlCount) {
+        return;
+    }
+    Uvc::Gvusb2Controls controls = Uvc::gvusb2LoadControls();
+    controls.values[index] = value;
+    QString error;
+    if (!Uvc::gvusb2SaveControls(controls, &error)) {
+        emit message(QStringLiteral("UVC %1 = %2: %3").arg(QString::fromLatin1(Uvc::kGvusb2Controls[index].label)).arg(value).arg(error));
+    }
+    refreshValues();
 #else
     Q_UNUSED(id)
     Q_UNUSED(value)
@@ -935,6 +1030,36 @@ void UvcControls::refreshValues() {
                 check->setChecked(value != 0);
             }
         }
+    }
+    m_updating = false;
+#elif defined(Q_OS_MACOS)
+    if (!m_present || !Uvc::isGvusb2Direct(m_device)) {
+        return;
+    }
+    // the shared file, which another program can change too
+    const Uvc::Gvusb2Controls controls = Uvc::gvusb2LoadControls();
+    m_updating = true;
+    for (const Control& control : m_controls) {
+        const int index = int(control.id - kGvusb2Base);
+        if (index < 0 || index >= Uvc::kGvusb2ControlCount) {
+            continue;
+        }
+        for (QWidget* w : control.widgets) {
+            w->setEnabled(true);
+            if (auto* slider = qobject_cast<QSlider*>(w)) {
+                if (!slider->isSliderDown()) {
+                    slider->setValue(controls.values[index]);
+                }
+            } else if (auto* spin = qobject_cast<QSpinBox*>(w)) {
+                if (!spin->hasFocus()) {
+                    spin->setValue(controls.values[index]);
+                }
+            }
+        }
+    }
+    if (m_inputCombo->currentData().toInt() != int(controls.svideo)) {
+        QSignalBlocker block(m_inputCombo);
+        m_inputCombo->setCurrentIndex(qMax(0, m_inputCombo->findData(int(controls.svideo))));
     }
     m_updating = false;
 #endif
@@ -1048,6 +1173,41 @@ void UvcControls::refreshStatus() {
         }
     }
     m_status->setText(signal);
+#elif defined(Q_OS_MACOS)
+    if (!m_present || !Uvc::isGvusb2Direct(m_device)) {
+        return;
+    }
+    // the signal is known while a capture runs: gvusb2-capture writes it
+    // every 250 ms (also one started by the script, or another program)
+    const Uvc::Gvusb2Status status = Uvc::gvusb2LoadStatus();
+    const int lines = currentLines();
+    QString signal;
+    if (!status.fresh || !status.streaming) {
+        signal = QStringLiteral("<span style='color:#a0a0a0'>&#9679; Signal shown while the GV-USB2 captures</span> "
+                                "(preview or recording); the controls apply to it at once, and are kept for the next capture");
+    } else {
+        const QString input = gvusb2InputName(status.svideo);
+        if (!status.present) {
+            signal = QStringLiteral("<span style='color:#e05050'>&#9679; No signal</span> on %1 - check the cable, the input and "
+                                    "that the source is playing").arg(input);
+        } else if (!status.locked) {
+            signal = QStringLiteral("<span style='color:#e0a030'>&#9679; Signal, not locked</span> on %1").arg(input);
+        } else {
+            signal = QStringLiteral("<span style='color:#40b040'>&#9679; Signal locked</span> on %1").arg(input);
+        }
+        signal += QStringLiteral(" &middot; capturing %1").arg(status.pal ? QStringLiteral("PAL") : QStringLiteral("NTSC"));
+        if (status.locked && status.is50hz != status.pal) {
+            signal += QStringLiteral(" (the source is %1)").arg(status.is50hz ? QStringLiteral("PAL") : QStringLiteral("NTSC"));
+        }
+        if (status.missing > 0) {
+            signal += QStringLiteral(" &middot; %1 frames missing").arg(status.missing);
+        }
+    }
+    m_status->setText(signal);
+    {
+        QSignalBlocker block(m_standardCombo);
+        m_standardCombo->setCurrentIndex(lines != 0 ? m_standardCombo->findData(lines) : -1);
+    }
 #endif
 }
 
@@ -1163,6 +1323,20 @@ void UvcControls::resetDefaults() {
     }
     emit message(QStringLiteral("UVC %1: controls set to defaults").arg(m_card.isEmpty() ? m_device : m_card));
     refreshValues();
+#elif defined(Q_OS_MACOS)
+    if (!m_present || !Uvc::isGvusb2Direct(m_device)) {
+        return;
+    }
+    // the picture controls; the input stays
+    Uvc::Gvusb2Controls controls;
+    controls.svideo = Uvc::gvusb2LoadControls().svideo;
+    QString error;
+    if (!Uvc::gvusb2SaveControls(controls, &error)) {
+        emit message(QStringLiteral("UVC %1: controls not set to defaults: %2").arg(m_card, error));
+    } else {
+        emit message(QStringLiteral("UVC %1: controls set to defaults").arg(m_card));
+    }
+    refreshValues();
 #endif
 }
 
@@ -1223,6 +1397,14 @@ int UvcControls::detectedLines() {
         return 0;
     }
     return lines == 525 || lines == 625 ? int(lines) : 0;
+#elif defined(Q_OS_MACOS)
+    // the GV-USB2 direct: the source's field rate while a capture is locked
+    // to it (and in its last word, when a change of the source ended it)
+    if (!m_present || !Uvc::isGvusb2Direct(m_device)) {
+        return 0;
+    }
+    const Uvc::Gvusb2Status status = Uvc::gvusb2LoadStatus();
+    return status.fresh && status.locked ? (status.is50hz ? 625 : 525) : 0;
 #else
     return 0;
 #endif
@@ -1244,6 +1426,17 @@ int UvcControls::currentLines() {
         return 0;
     }
     return linesOfFormat(format);
+#elif defined(Q_OS_MACOS)
+    // the GV-USB2 direct: what a running capture captures; else the last
+    // one's (or what was switched to for the next)
+    if (!m_present || !Uvc::isGvusb2Direct(m_device)) {
+        return 0;
+    }
+    const Uvc::Gvusb2Status status = Uvc::gvusb2LoadStatus();
+    if ((status.fresh && status.streaming) || (status.read && m_gvusb2Lines == 0)) {
+        m_gvusb2Lines = status.pal ? 625 : 525;
+    }
+    return m_gvusb2Lines;
 #else
     return 0;
 #endif
@@ -1324,6 +1517,21 @@ bool UvcControls::switchStandard(int lines, QString* errorMessage) {
     m_pendingLines = 0;
     refreshStatus();
     return true;
+#elif defined(Q_OS_MACOS)
+    // the GV-USB2 direct: gvusb2-capture takes the standard when it starts
+    // (the size and rate the window then sets): nothing to switch here
+    if (!m_present || !Uvc::isGvusb2Direct(m_device)) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("not supported for this device on macOS");
+        }
+        return false;
+    }
+    m_gvusb2Lines = lines;
+    m_reportedLines = lines;
+    m_knownLines = lines;
+    m_pendingLines = 0;
+    refreshStatus();
+    return true;
 #else
     Q_UNUSED(lines);
     if (errorMessage) {
@@ -1399,6 +1607,9 @@ QString UvcControls::fieldOrder() {
     }
     pins->Release();
     return order;
+#elif defined(Q_OS_MACOS)
+    // the GV-USB2 direct: two woven fields, top first (both standards)
+    return m_present && Uvc::isGvusb2Direct(m_device) ? QStringLiteral("tff") : QString();
 #else
     return QString();
 #endif
@@ -1412,8 +1623,10 @@ void UvcControls::watchStandard() {
     const int detected = detectedLines();
     const int current = currentLines();
     // a driver that follows the source itself (gvusb2 while idle): the
-    // size, rate and preview still have to follow it
-    if (current != 0 && m_knownLines != 0 && current != m_knownLines) {
+    // size, rate and preview still have to follow it. Not the GV-USB2
+    // direct: it captures in what Vrecord asked for (a change there is
+    // Vrecord's own), so only the source tells it to follow
+    if (!Uvc::isGvusb2Direct(m_device) && current != 0 && m_knownLines != 0 && current != m_knownLines) {
         m_knownLines = current;
         m_pendingLines = 0;
         m_reportedLines = current;
@@ -1465,6 +1678,11 @@ QStringList UvcControls::describeControls() {
     if (!m_present) {
         return lines;
     }
+#ifdef Q_OS_MACOS
+    // the shared files now, not the last poll's
+    refreshValues();
+    refreshStatus();
+#endif
     const auto comboLine = [](const QString& name, const QComboBox* combo) {
         QStringList items;
         for (int i = 0; i < combo->count(); ++i) {
@@ -1527,6 +1745,22 @@ QStringList UvcControls::describeControls() {
             : QStringLiteral("%1..%2 step %3, default %4").arg(control.minimum).arg(control.maximum).arg(control.step).arg(control.defaultValue);
         lines << QStringLiteral("%1=%2  (%3%4)").arg(cliName(control.name), value, range, control.readOnly ? QStringLiteral(", read-only") : QString());
     }
+#elif defined(Q_OS_MACOS)
+    const Uvc::Gvusb2Controls controls = Uvc::gvusb2LoadControls();
+    for (const Control& control : m_controls) {
+        const int index = int(control.id - kGvusb2Base);
+        if (index < 0 || index >= Uvc::kGvusb2ControlCount) {
+            continue;
+        }
+        lines << QStringLiteral("%1=%2  (%3..%4 step 1, default %5)")
+                     .arg(cliName(control.name))
+                     .arg(controls.values[index])
+                     .arg(control.minimum)
+                     .arg(control.maximum)
+                     .arg(control.defaultValue);
+    }
+#endif
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     // the status line, as plain text
     lines << QStringLiteral("signal: %1").arg(QTextDocumentFragment::fromHtml(m_status->text()).toPlainText().remove(QChar(0x25CF)).replace(QChar(0xB7), QLatin1Char('-')).trimmed());
 #endif
@@ -1549,6 +1783,10 @@ bool UvcControls::setControlByName(const QString& name, const QString& value, QS
             continue;
         }
         QComboBox* combo = pseudo.second;
+        if (name == QStringLiteral("standard") && Uvc::isGvusb2Direct(m_device)) {
+            return fail(QStringLiteral("the GV-USB2 captures in the standard of the UVC size and rate (UVC_SIZE_CHOICE / UVC_FPS_CHOICE; "
+                                       "Auto: the source's)"));
+        }
         int index = combo->findText(value, Qt::MatchFixedString);
         if (index < 0) {
             bool numeric = false;
@@ -1562,7 +1800,7 @@ bool UvcControls::setControlByName(const QString& name, const QString& value, QS
         emit combo->activated(index);
         return true;
     }
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     for (const Control& control : m_controls) {
         if (cliName(control.name) != name) {
             continue;

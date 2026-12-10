@@ -2,11 +2,14 @@
 #include "UvcCapture.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHash>
 #include <QProcess>
+#include <QSaveFile>
 #include <QScreen>
 #include <QStandardPaths>
 
@@ -21,6 +24,9 @@
 #endif
 #ifdef Q_OS_LINUX
 #include <sys/prctl.h>
+#endif
+#ifdef Q_OS_MACOS
+#include <libproc.h>
 #endif
 
 namespace Platform {
@@ -540,8 +546,41 @@ DWORD parentProcess(DWORD pid) {
 }  // namespace
 #endif
 
+#ifdef Q_OS_MACOS
+namespace {
+// "gvusb2-capture (PID 5123)"; its parent's PID when asked
+QString processLabel(pid_t pid, pid_t* parent = nullptr) {
+    char name[2 * MAXCOMLEN + 1] = {};
+    proc_name(pid, name, sizeof(name));
+    if (parent) {
+        proc_bsdinfo info{};
+        *parent = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == int(sizeof(info)) ? pid_t(info.pbi_ppid) : 0;
+    }
+    return name[0] ? QStringLiteral("%1 (PID %2)").arg(QString::fromLocal8Bit(name)).arg(pid) : QStringLiteral("PID %1").arg(pid);
+}
+}  // namespace
+#endif
+
 QString Uvc::deviceHolder(const QString& device) {
-#ifdef Q_OS_WIN
+#ifdef Q_OS_MACOS
+    // the GV-USB2 direct: the capturing gvusb2-capture's status file (its
+    // PID), and what started it (this Vrecord, another one, a script)
+    if (!isGvusb2Direct(device)) {
+        return {};
+    }
+    const Gvusb2Status status = gvusb2LoadStatus();
+    if (!status.fresh || !status.streaming || status.pid <= 0 || status.pid == ::getpid() || ::kill(pid_t(status.pid), 0) != 0) {
+        return {};   // nothing captures (or it was killed before its last word)
+    }
+    pid_t parent = 0;
+    QString holder = processLabel(pid_t(status.pid), &parent);
+    if (parent == ::getpid()) {
+        holder += QStringLiteral(", started by this Vrecord");
+    } else if (parent > 1) {
+        holder += QStringLiteral(", started by %1").arg(processLabel(parent));
+    }
+    return holder;
+#elif defined(Q_OS_WIN)
     if (!device.trimmed().startsWith(QStringLiteral("GV-USB2"), Qt::CaseInsensitive)) {
         return {};
     }
@@ -595,4 +634,100 @@ QString Uvc::deviceHolder(const QString& device) {
     Q_UNUSED(device)
     return {};
 #endif
+}
+
+// ---------------------------------------------------------------- GV-USB2 direct: shared files
+// (declared in UvcCapture.h; the format: GV-USB2-Universal
+// src/tools/shared-controls.h)
+
+QString Uvc::gvusb2SharedDir() {
+    const QString overridden = qEnvironmentVariable("GVUSB2_SHARED_DIR");
+    if (!overridden.isEmpty()) {
+        return overridden;
+    }
+#ifdef Q_OS_MACOS
+    return QDir::homePath() + QStringLiteral("/Library/Application Support/GV-USB2-Universal");
+#else
+    const QString xdg = qEnvironmentVariable("XDG_CONFIG_HOME");
+    return (xdg.isEmpty() ? QDir::homePath() + QStringLiteral("/.config") : xdg) + QStringLiteral("/gvusb2-universal");
+#endif
+}
+
+namespace {
+// key=value lines
+QHash<QString, QString> readKeyValues(const QString& path) {
+    QHash<QString, QString> values;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return values;
+    }
+    const QList<QByteArray> lines = file.readAll().split('\n');
+    for (const QByteArray& line : lines) {
+        const int eq = line.indexOf('=');
+        if (eq > 0) {
+            values.insert(QString::fromUtf8(line.left(eq)).trimmed(), QString::fromUtf8(line.mid(eq + 1)).trimmed());
+        }
+    }
+    return values;
+}
+}  // namespace
+
+Uvc::Gvusb2Controls Uvc::gvusb2LoadControls() {
+    Gvusb2Controls controls;
+    const QHash<QString, QString> values = readKeyValues(gvusb2SharedDir() + QStringLiteral("/controls"));
+    controls.svideo = values.value(QStringLiteral("input")) == QStringLiteral("svideo");
+    for (int i = 0; i < kGvusb2ControlCount; ++i) {
+        bool ok = false;
+        const int value = values.value(QString::fromLatin1(kGvusb2Controls[i].key)).toInt(&ok);
+        if (ok) {
+            controls.values[i] = qBound(0, value, kGvusb2Controls[i].maximum);
+        }
+    }
+    return controls;
+}
+
+bool Uvc::gvusb2SaveControls(const Gvusb2Controls& controls, QString* errorMessage) {
+    const QString dir = gvusb2SharedDir();
+    QDir().mkpath(dir);
+    // whole, renamed into place: the capture never reads half a file
+    QSaveFile file(dir + QStringLiteral("/controls"));
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        if (errorMessage) {
+            *errorMessage = file.errorString();
+        }
+        return false;
+    }
+    QByteArray text = "input=" + QByteArray(controls.svideo ? "svideo" : "composite") + '\n';
+    for (int i = 0; i < kGvusb2ControlCount; ++i) {
+        text += QByteArray(kGvusb2Controls[i].key) + '=' + QByteArray::number(qBound(0, controls.values[i], kGvusb2Controls[i].maximum)) + '\n';
+    }
+    file.write(text);
+    if (!file.commit()) {
+        if (errorMessage) {
+            *errorMessage = file.errorString();
+        }
+        return false;
+    }
+    return true;
+}
+
+Uvc::Gvusb2Status Uvc::gvusb2LoadStatus() {
+    Gvusb2Status status;
+    const QHash<QString, QString> values = readKeyValues(gvusb2SharedDir() + QStringLiteral("/status"));
+    if (!values.contains(QStringLiteral("time_ms"))) {
+        return status;
+    }
+    status.read = true;
+    const qint64 age = QDateTime::currentMSecsSinceEpoch() - values.value(QStringLiteral("time_ms")).toLongLong();
+    status.fresh = age >= -1000 && age <= 3000;
+    status.pid = values.value(QStringLiteral("pid")).toLongLong();
+    status.streaming = values.value(QStringLiteral("streaming")) == QStringLiteral("1");
+    status.pal = values.value(QStringLiteral("standard")) == QStringLiteral("pal");
+    status.svideo = values.value(QStringLiteral("input")) == QStringLiteral("svideo");
+    status.present = values.value(QStringLiteral("present")) == QStringLiteral("1");
+    status.locked = values.value(QStringLiteral("locked")) == QStringLiteral("1");
+    status.is50hz = values.value(QStringLiteral("is50hz")) == QStringLiteral("1");
+    status.frames = values.value(QStringLiteral("frames")).toULongLong();
+    status.missing = values.value(QStringLiteral("missing")).toULongLong();
+    return status;
 }

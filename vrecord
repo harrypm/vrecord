@@ -839,6 +839,73 @@ _gtk_vbox_list() {
     </${GUI_BOX}>"
 }
 
+# The GV-USB2 direct (macOS; UVC_VIDEO_DEVICE gvusb2:video, UVC_AUDIO_DEVICE
+# gvusb2:audio for its line input): no driver claims the stick on macOS, so
+# gvusb2-capture (GV-USB2-Universal) drives it over USB - no admin rights,
+# nothing installed - and writes one live Matroska stream, the picture
+# (rawvideo UYVY, interlaced, top field first) and the line input (PCM 48 kHz
+# stereo) with timestamps. The record command runs behind it in a pipe
+# (_uvc_gvusb2_feed): ffmpeg reads -f matroska -i pipe:0, and the capture
+# ends with it. Another audio device is a second input; "None" a silent track
+# (as for any UVC device). The input (Composite / S-Video) and the picture
+# controls are the device's, which gvusb2-capture reads from the file the
+# Device controls panel writes (VrecordQt6 --cli uvc-controls input=S-Video).
+_uvc_gvusb2_review(){
+    GVUSB2_CAPTURE_BIN="$(command -v gvusb2-capture 2>/dev/null)"
+    if [[ -z "${GVUSB2_CAPTURE_BIN}" && "${SIGNAL_INPUT}" != 'true' ]] ; then
+        _report -w "Error: The GV-USB2 needs gvusb2-capture (GV-USB2-Universal), which was not found among Vrecord's tools or on the PATH."
+        exit 2
+    fi
+    # (gvusb2:composite / gvusb2:svideo, the first ids, are the device too:
+    # the input is a device control now)
+    if [[ "${UVC_VIDEO_DEVICE}" = "gvusb2:audio" ]] ; then
+        _report -w "Error: gvusb2:audio is the GV-USB2's line input (UVC_AUDIO_DEVICE); its video device is gvusb2:video. The input (Composite / S-Video) is a device control: the UVC tab's Device controls, or VrecordQt6 --cli uvc-controls input=S-Video."
+        exit 2
+    fi
+    # the standard: from the size or rate chosen, else the source's own
+    GVUSB2_STANDARD=""
+    case "${UVC_SIZE_CHOICE}" in
+        720x576) GVUSB2_STANDARD="pal" ;;
+        720x480) GVUSB2_STANDARD="ntsc" ;;
+        *)
+            case "${UVC_FPS_CHOICE}" in
+                25)    GVUSB2_STANDARD="pal" ;;
+                29.97) GVUSB2_STANDARD="ntsc" ;;
+            esac
+            ;;
+    esac
+    if [[ -z "${GVUSB2_STANDARD}" && "${SIGNAL_INPUT}" = 'true' ]] ; then
+        GVUSB2_STANDARD="pal"
+    elif [[ -z "${GVUSB2_STANDARD}" ]] ; then
+        local GV_ERR GV_FOUND
+        GV_ERR="$(_maketemp .gvusb2-detect.txt)"
+        GV_FOUND="$("${GVUSB2_CAPTURE_BIN}" --detect 2> "${GV_ERR}")"
+        case "${GV_FOUND}" in
+            PAL)  GVUSB2_STANDARD="pal" ;;
+            NTSC) GVUSB2_STANDARD="ntsc" ;;
+            none)
+                GVUSB2_STANDARD="pal"
+                _report -w "GV-USB2: no signal on the input yet - recording as PAL (720x576 at 25). Choose the size on the UVC tab to set it."
+                ;;
+            *)
+                # gvusb2-capture says why: not plugged in, or in use
+                _report -w "Error: The GV-USB2 could not be opened - $(tail -n 1 "${GV_ERR}" 2>/dev/null | sed 's/^gvusb2-capture: //')"
+                exit 2
+                ;;
+        esac
+    fi
+    if [[ "${GVUSB2_STANDARD}" = "pal" ]] ; then
+        UVC_SIZE_CHOICE="720x576" ; UVC_FPS_CHOICE="25"
+    else
+        UVC_SIZE_CHOICE="720x480" ; UVC_FPS_CHOICE="29.97"
+    fi
+    UVC_FORMAT_CHOICE="uyvy422"
+    # the stick's frames are two fields, the top one first
+    UVC_SCAN_CHOICE="Interlaced (top field first)"
+}
+_uvc_gvusb2_feed(){
+    "${GVUSB2_CAPTURE_BIN}" "${GVUSB2_ARGS[@]}" < /dev/null | "${@}"
+}
 # generic UVC / OS capture device (DEVICE_INPUT_CHOICE=3): DirectShow on
 # Windows, V4L2 (+ ALSA audio) on Linux, AVFoundation on macOS. The audio is
 # input 0 with the video (DirectShow / AVFoundation) or input 1 (ALSA); with
@@ -853,6 +920,24 @@ _uvc_grab_input(){
     esac
     local UVC_OPTS=()
     UVC_AUDIO_INPUT_INDEX=""
+    if [[ "${UVC_VIDEO_DEVICE}" == gvusb2:* ]] ; then
+        # gvusb2-capture's stream on stdin: the record command is wrapped in
+        # _uvc_gvusb2_feed (_setup_vrecord_process)
+        GVUSB2_ARGS=(--mkv --stats-interval 0 --standard "${GVUSB2_STANDARD:-pal}")
+        [[ "${UVC_AUDIO_DEVICE}" != "gvusb2:audio" ]] && GVUSB2_ARGS+=(--no-audio)
+        GVUSB2_ARGS+=(-o -)
+        UVC_OPTS=(-f matroska -thread_queue_size 1024 -i pipe:0)
+        if [[ "${UVC_AUDIO_DEVICE}" = "gvusb2:audio" ]] ; then
+            UVC_AUDIO_INPUT_INDEX=0
+        elif [[ -n "${UVC_AUDIO_DEVICE}" ]] ; then
+            case "${OS_TYPE}" in
+                windows) UVC_OPTS+=(-f dshow -thread_queue_size 1024 -i "audio=${UVC_AUDIO_DEVICE}") ;;
+                macOS)   UVC_OPTS+=(-f avfoundation -thread_queue_size 1024 -i "none:${UVC_AUDIO_DEVICE}") ;;
+                *)       UVC_OPTS+=(-f alsa -thread_queue_size 1024 -i "${UVC_AUDIO_DEVICE}") ;;
+            esac
+            UVC_AUDIO_INPUT_INDEX=1
+        fi
+    else
     case "${OS_TYPE}" in
         windows)
             # a large real-time buffer: DirectShow drops frames once it fills
@@ -892,6 +977,7 @@ _uvc_grab_input(){
             fi
             ;;
     esac
+    fi
     GRAB_INPUT+=("${UVC_OPTS[@]}")
     if [[ -z "${UVC_AUDIO_INPUT_INDEX}" ]] ; then
         GRAB_INPUT+=(-f lavfi -i "anullsrc=r=48000:cl=stereo")
@@ -928,6 +1014,10 @@ _uvc_review_options(){
         exit 2
     fi
     _review_option "AUDIO_MAPPING_CHOICE" "${CHANNEL_MAPPING_OPTIONS[@]}"
+    # the GV-USB2 direct: its standard decides size, rate and scan
+    if [[ "${UVC_VIDEO_DEVICE}" == gvusb2:* ]] ; then
+        _uvc_gvusb2_review
+    fi
     local UVC_W="" UVC_H=""
     if [[ "${UVC_SIZE_CHOICE}" =~ ^([0-9]+)x([0-9]+)$ ]] ; then
         UVC_W="${BASH_REMATCH[1]}"
@@ -1019,6 +1109,7 @@ _setup_vrecord_input(){
     }
     # set up input and playback
     GRAB_INPUT=()
+    GVUSB2_ARGS=()
     GRAB_INPUT+=("${EXTRAINPUTOPTIONS[@]}")
     if [[ "${DEVICE_INPUT_CHOICE}" = 0 ]] && [[ -z "${DECKLINK_INPUT_CHOICE}" ]] && [[ -z "${ALT_INPUT}" ]] && [[ -z "${SIGNAL_INPUT}" ]]; then
         _report -w -t "The decklink input is not found."
@@ -1507,6 +1598,10 @@ _setup_vrecord_process(){
         _report_unexpected_error DEVICE_INPUT_CHOICE
         _report "Input unknown"
         exit 1
+    fi
+    # the GV-USB2 direct: ffmpeg reads gvusb2-capture's stream on stdin
+    if [[ "${DEVICE_INPUT_CHOICE}" = 3 && "${#GVUSB2_ARGS[@]}" -gt 0 ]] ; then
+        RECORD_COMMAND=(_uvc_gvusb2_feed "${RECORD_COMMAND[@]}")
     fi
     # get player command
     if [[ "${MEDIA_PLAYER_CHOICE}" = "mpv" ]] ; then
@@ -5295,7 +5390,11 @@ _report -d "Close the playback window to stop recording."
 # vrecord process!
 _setup_vrecord_process
 if [[ "${VRECORD_STEPS}" = "2" ]] ; then
-    _writeingestlog "Record command" "${RECORD_COMMAND[@]}"
+    if [[ "${RECORD_COMMAND[0]}" = "_uvc_gvusb2_feed" ]] ; then
+        _writeingestlog "Record command" "${GVUSB2_CAPTURE_BIN}" "${GVUSB2_ARGS[@]}" "|" "${RECORD_COMMAND[@]:1}"
+    else
+        _writeingestlog "Record command" "${RECORD_COMMAND[@]}"
+    fi
     _writeingestlog "Playback command" "${PLAYER_COMMAND[@]}"
 
     # start background caption process

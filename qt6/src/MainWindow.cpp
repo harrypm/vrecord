@@ -77,6 +77,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QTemporaryDir>
 #include <QFileInfo>
 #include <QProxyStyle>
 
@@ -2343,6 +2344,11 @@ void MainWindow::buildUi() {
             m_uvcAudioCombo->setCurrentIndex(pairedIndex);
             appendActivity(QStringLiteral("UVC audio: %1 (goes with %2)").arg(m_uvcAudioCombo->currentText(), m_uvcVideoCombo->currentText()));
         }
+        // the GV-USB2 direct sends two fields a frame, the top one first
+        // (the vrecord script records it so whatever the Scan says)
+        if (Uvc::isGvusb2Direct(m_uvcVideoCombo->currentData().toString())) {
+            setChoice(m_uvcScanCombo, Uvc::scanChoices().at(1), m_uvcScanCombo->currentText());
+        }
         refreshUvcModes();
         restartPreviewIfRunning();
     });
@@ -2639,7 +2645,8 @@ void MainWindow::populateFromConfig() {
             }
             combo->setCurrentIndex(qMax(0, combo->findData(id)));
         };
-        keepDevice(m_uvcVideoCombo, m_config.value(QStringLiteral("UVC_VIDEO_DEVICE")), m_config.value(QStringLiteral("UVC_VIDEO_DEVICE_NAME")), false);
+        keepDevice(m_uvcVideoCombo, Uvc::currentDeviceId(m_config.value(QStringLiteral("UVC_VIDEO_DEVICE"))),
+                   m_config.value(QStringLiteral("UVC_VIDEO_DEVICE_NAME")), false);
         keepDevice(m_uvcAudioCombo, m_config.value(QStringLiteral("UVC_AUDIO_DEVICE")), m_config.value(QStringLiteral("UVC_AUDIO_DEVICE_NAME")), true);
         for (const auto& [combo, key] : {std::pair{m_uvcFormatCombo, QStringLiteral("UVC_FORMAT_CHOICE")},
                                          std::pair{m_uvcSizeCombo, QStringLiteral("UVC_SIZE_CHOICE")},
@@ -3029,7 +3036,7 @@ void MainWindow::refreshUvcDevices() {
         appendActivity(QStringLiteral("UVC devices: %1").arg(errorMessage));
     }
     m_uvcListed = true;
-    const QString videoId = m_config.value(QStringLiteral("UVC_VIDEO_DEVICE"));
+    const QString videoId = Uvc::currentDeviceId(m_config.value(QStringLiteral("UVC_VIDEO_DEVICE")));
     const QString audioId = m_config.value(QStringLiteral("UVC_AUDIO_DEVICE"));
     const auto fill = [](QComboBox* combo, const QList<Uvc::Device>& devices, const QString& chosen, const QString& chosenName, bool withNone) {
         QSignalBlocker block(combo);
@@ -3091,12 +3098,12 @@ void MainWindow::updateUvcModeChoices() {
     const QString format = current(m_uvcFormatCombo, QStringLiteral("UVC_FORMAT_CHOICE"));
     refill(m_uvcFormatCombo, Uvc::formatChoices(m_uvcModes), format);
     // AVFoundation: a real size and rate once the device's modes are known
-    const bool autoOk = Uvc::autoAllowed(Uvc::currentApi(), m_uvcModes);
+    const bool autoOk = Uvc::autoAllowed(Uvc::currentApi(), m_uvcModes, m_uvcModesDevice);
     const QString size = current(m_uvcSizeCombo, QStringLiteral("UVC_SIZE_CHOICE"));
     const QStringList sizes = Uvc::sizeChoices(m_uvcModes, m_uvcFormatCombo->currentText());
     refill(m_uvcSizeCombo, autoOk ? sizes : Uvc::withoutAuto(sizes), size);
     const QString rate = current(m_uvcRateCombo, QStringLiteral("UVC_FPS_CHOICE"));
-    const QStringList rates = Uvc::rateChoices(m_uvcModes, m_uvcFormatCombo->currentText(), m_uvcSizeCombo->currentText());
+    const QStringList rates = Uvc::rateChoices(m_uvcModes, m_uvcFormatCombo->currentText(), m_uvcSizeCombo->currentText(), m_uvcModesDevice);
     refill(m_uvcRateCombo, autoOk ? rates : Uvc::withoutAuto(rates), rate);
     updateDerivedState();
 }
@@ -3205,15 +3212,22 @@ void MainWindow::onUvcStandardChanged(int lines) {
         appendActivity(QStringLiteral("UVC input is now %1 (not followed: \"Follow the input signal\" is off)").arg(name));
         return;
     }
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     // DirectShow with size and rate on Auto: the device lists the source's
     // standard first, so a preview that (re)starts opens in it by itself, and
     // the size stays Auto. The GV-USB2 filter also ends a running capture
     // when the source changes, and the preview restarts at once
     // (BackendController). Pinning the size here (as below) made the next
     // change reopen in the old standard: PAL -> NTSC took 8 s with two wrong
-    // restarts (2026-12-09).
-    if (m_uvcSizeCombo->currentText() == Uvc::kAuto && m_uvcRateCombo->currentText() == Uvc::kAuto) {
+    // restarts (2026-12-09). The GV-USB2 direct (macOS) does the same:
+    // gvusb2-capture on Auto takes the source's standard when it starts and
+    // ends its capture when the source changes
+#ifdef Q_OS_WIN
+    const bool opensInSource = true;
+#else
+    const bool opensInSource = Uvc::isGvusb2Direct(m_uvcVideoCombo->currentData().toString());
+#endif
+    if (opensInSource && m_uvcSizeCombo->currentText() == Uvc::kAuto && m_uvcRateCombo->currentText() == Uvc::kAuto) {
         if (m_backend.isVideoPreviewActive() && !m_backend.isVideoPreviewStreaming()) {
             // a preview starting opens in what the source is now; if it
             // does not, the watch reports that again
@@ -4271,6 +4285,112 @@ QStringList MainWindow::runSelfTest() {
               listsOk && choicesOk && argsOk && platformOk,
               QStringLiteral("lists=%1 choices=%2 args=%3 platform=%4 | %5 | %6 | %7")
                   .arg(int(listsOk)).arg(int(choicesOk)).arg(int(argsOk)).arg(int(platformOk)).arg(dsArgs, lxArgs, macArgs));
+        // the GV-USB2 direct (macOS): gvusb2-capture's live stream into ffmpeg
+        {
+            Uvc::Settings gv;
+            gv.videoDevice = Uvc::kGvusb2Video;
+            gv.audioDevice = Uvc::kGvusb2Audio;
+            int gvAudioInput = -2;
+            const QString gvInput = Uvc::inputArguments(Uvc::Api::AvFoundation, gv, &gvAudioInput).join(QLatin1Char(' '));
+            const QString gvCapture = Uvc::gvusb2CaptureArguments(gv.audioDevice, Uvc::kAuto, Uvc::kAuto, QStringLiteral("-")).join(QLatin1Char(' '));
+            const QString gvNtsc = Uvc::gvusb2CaptureArguments(QString(), QStringLiteral("720x480"), Uvc::kAuto, QStringLiteral("-")).join(QLatin1Char(' '));
+            int otherAudioInput = -2;
+            const QString gvOther = Uvc::gvusb2InputArguments(Uvc::Api::AvFoundation, QStringLiteral("USB Digital Audio"), QStringLiteral("pipe:0"),
+                                                              &otherAudioInput).join(QLatin1Char(' '));
+            QList<Uvc::Device> gvAudio{Uvc::gvusb2AudioDevice(), {QStringLiteral("USB Digital Audio"), QStringLiteral("USB Digital Audio")}};
+            const QList<Uvc::Mode> gvModes = Uvc::gvusb2Modes();
+            const bool gvOk = gvInput == QStringLiteral("-f matroska -thread_queue_size 1024 -i pipe:0") && gvAudioInput == 0
+                              && gvCapture == QStringLiteral("--mkv --stats-interval 0 -o -")
+                              && gvNtsc == QStringLiteral("--mkv --stats-interval 0 --standard ntsc --no-audio -o -")
+                              && gvOther == QStringLiteral("-f matroska -thread_queue_size 1024 -i pipe:0 -f avfoundation -thread_queue_size 1024 "
+                                                           "-i none:USB Digital Audio")
+                              && otherAudioInput == 1
+                              && Uvc::gvusb2VideoDevices().size() == 1
+                              && Uvc::pairedAudioDevice(Uvc::gvusb2VideoDevices().first().name, gvAudio) == Uvc::kGvusb2Audio
+                              && Uvc::isGvusb2Direct(gv.videoDevice) && !Uvc::isGvusb2Direct(Uvc::kGvusb2Audio)
+                              && Uvc::currentDeviceId(QStringLiteral("gvusb2:svideo")) == Uvc::kGvusb2Video
+                              && Uvc::currentDeviceId(QStringLiteral("USB Video")) == QStringLiteral("USB Video")
+                              && Uvc::autoAllowed(Uvc::Api::AvFoundation, gvModes, gv.videoDevice)
+                              && Uvc::sizeChoices(gvModes, Uvc::kAuto) == QStringList{Uvc::kAuto, QStringLiteral("720x576"), QStringLiteral("720x480")}
+                              && Uvc::rateChoices(gvModes, Uvc::kAuto, QStringLiteral("720x480"), gv.videoDevice) == QStringList{Uvc::kAuto, QStringLiteral("29.97")}
+                              && Uvc::rateChoices(gvModes, Uvc::kAuto, Uvc::kAuto, gv.videoDevice)
+                                     == QStringList{Uvc::kAuto, QStringLiteral("29.97"), QStringLiteral("25")};
+            check(QStringLiteral("UVC input: GV-USB2 direct - gvusb2-capture stream, ffmpeg input, audio pairing and modes"), gvOk,
+                  QStringLiteral("%1 | %2 | %3 | %4").arg(gvCapture, gvInput, gvNtsc, gvOther));
+#ifdef Q_OS_MACOS
+            // the tool itself, when this package has it (it lists the sticks
+            // plugged in without opening one)
+            const QString tool = m_backend.gvusb2CapturePath();
+            if (tool.isEmpty()) {
+                results << QStringLiteral("SKIP: GV-USB2 direct: gvusb2-capture not found among the tools");
+            } else {
+                check(QStringLiteral("GV-USB2 direct: gvusb2-capture runs"), true,
+                      QStringLiteral("%1, %2 stick(s) plugged in").arg(QDir::toNativeSeparators(tool)).arg(m_backend.gvusb2DirectCount()));
+            }
+            // its Device controls: a panel on the files it shares with
+            // gvusb2-capture, in a folder of the test's own (not the user's
+            // settings): the controls written, a capture's status read
+            {
+                QTemporaryDir sharedDir;
+                const bool hadShared = qEnvironmentVariableIsSet("GVUSB2_SHARED_DIR");
+                const QByteArray oldShared = qgetenv("GVUSB2_SHARED_DIR");
+                qputenv("GVUSB2_SHARED_DIR", sharedDir.path().toLocal8Bit());
+                UvcControls probe;
+                probe.setDevice(Uvc::kGvusb2Video);
+                const QStringList before = probe.describeControls();
+                QString setError;
+                const bool setOk = probe.setControlByName(QStringLiteral("brightness"), QStringLiteral("180"), &setError)
+                                   && probe.setControlByName(QStringLiteral("input"), QStringLiteral("S-Video"), &setError);
+                QFile controlsFile(sharedDir.filePath(QStringLiteral("controls")));
+                const QString written = controlsFile.open(QIODevice::ReadOnly) ? QString::fromUtf8(controlsFile.readAll()) : QString();
+                controlsFile.close();
+                QString stdError;
+                const bool stdRefused = !probe.setControlByName(QStringLiteral("standard"), QStringLiteral("PAL"), &stdError);
+                // a capture in PAL, from an NTSC source
+                QFile statusFile(sharedDir.filePath(QStringLiteral("status")));
+                if (statusFile.open(QIODevice::WriteOnly)) {
+                    statusFile.write(QStringLiteral("time_ms=%1\npid=%2\nstreaming=1\nstandard=pal\ninput=svideo\npresent=1\nlocked=1\n"
+                                                    "is50hz=0\nraw=0x68\nframes=250\nmissing=0\n")
+                                         .arg(QDateTime::currentMSecsSinceEpoch())
+                                         .arg(QCoreApplication::applicationPid())
+                                         .toUtf8());
+                    statusFile.close();
+                }
+                const int detected = probe.detectedLines();
+                const int current = probe.currentLines();
+                const QStringList during = probe.describeControls();
+                probe.resetToDefaults();
+                const Uvc::Gvusb2Controls reset = Uvc::gvusb2LoadControls();
+                const QString holder = Uvc::deviceHolder(Uvc::kGvusb2Video);   // this process: no other holder
+                if (hadShared) {
+                    qputenv("GVUSB2_SHARED_DIR", oldShared);
+                } else {
+                    qunsetenv("GVUSB2_SHARED_DIR");
+                }
+                const bool panelOk = before.contains(QStringLiteral("input=Composite  (Composite | S-Video)"))
+                                     && before.contains(QStringLiteral("standard=  (NTSC | PAL)"))
+                                     && before.contains(QStringLiteral("brightness=128  (0..255 step 1, default 128)"))
+                                     && before.contains(QStringLiteral("contrast=100  (0..255 step 1, default 100)"))
+                                     && before.contains(QStringLiteral("sharpness=0  (0..15 step 1, default 0)"))
+                                     && before.filter(QStringLiteral("signal: Signal shown while the GV-USB2 captures")).size() == 1
+                                     && setOk && written.contains(QStringLiteral("input=svideo\n")) && written.contains(QStringLiteral("brightness=180\n"))
+                                     && written.contains(QStringLiteral("contrast=100\n")) && stdRefused
+                                     && detected == 525 && current == 625
+                                     && during.contains(QStringLiteral("standard=PAL  (NTSC | PAL)"))
+                                     && during.contains(QStringLiteral("signal: Signal locked on S-Video - capturing PAL (the source is NTSC)"))
+                                     && during.contains(QStringLiteral("input=S-Video  (Composite | S-Video)"))
+                                     && reset.values[0] == 128 && reset.svideo && holder.isEmpty()
+                                     && probe.fieldOrder() == QStringLiteral("tff");
+                check(QStringLiteral("UVC device controls: GV-USB2 direct - panel on the shared controls and status files"), panelOk,
+                      QStringLiteral("before: %1 | set: %2 | written: %3 | standard: %4 | lines %5/%6 | during: %7")
+                          .arg(before.join(QStringLiteral("; ")), setOk ? QStringLiteral("ok") : setError,
+                               QString(written).replace(QLatin1Char('\n'), QLatin1Char(' ')), stdError)
+                          .arg(detected)
+                          .arg(current)
+                          .arg(during.join(QStringLiteral("; "))));
+            }
+#endif
+        }
     }
     // PAL widescreen signalling reader (aspect auto-detection)
     {

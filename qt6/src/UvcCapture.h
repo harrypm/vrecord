@@ -21,6 +21,10 @@
 //   UVC_FPS_CHOICE      Auto | 59.94 | 50 | ...
 //   UVC_SCAN_CHOICE     Progressive | Interlaced (top field first) | Interlaced (bottom field first)
 //   UVC_RECORD_CHOICE   Encode | Stream copy
+//
+// macOS also lists the I-O DATA GV-USB2 itself (id gvusb2:video): no driver
+// claims it there, so gvusb2-capture (GV-USB2-Universal) drives it over USB
+// and hands ffmpeg one live Matroska stream (see "GV-USB2, direct" below).
 
 #include <QByteArray>
 #include <QList>
@@ -360,8 +364,10 @@ inline QStringList parseAvfPixelFormats(const QString& text) {
 // AVFoundation has no usable default: without -framerate it asks for 29.97
 // (refused by a 25 / 50 / 60 device) and without -video_size for no size, so
 // once the device's modes are known its size and rate are always chosen
-inline bool autoAllowed(Api api, const QList<Mode>& modes) {
-    if (api != Api::AvFoundation) {
+inline bool isGvusb2Direct(const QString& id);
+inline bool autoAllowed(Api api, const QList<Mode>& modes, const QString& device = QString()) {
+    // the GV-USB2 direct: Auto = the source's standard, detected
+    if (api != Api::AvFoundation || isGvusb2Direct(device)) {
         return true;
     }
     for (const Mode& mode : modes) {
@@ -410,7 +416,7 @@ inline QStringList sizeChoices(const QList<Mode>& modes, const QString& format) 
 
 // the usual capture rates the device can do at that format / size; all of
 // them when the API lists no rates (V4L2)
-inline QStringList rateChoices(const QList<Mode>& modes, const QString& format, const QString& size) {
+inline QStringList rateChoices(const QList<Mode>& modes, const QString& format, const QString& size, const QString& device = QString()) {
     static const QList<QPair<QString, double>> common{
         {QStringLiteral("60"), 60.0}, {QStringLiteral("59.94"), 60000.0 / 1001}, {QStringLiteral("50"), 50.0},
         {QStringLiteral("30"), 30.0}, {QStringLiteral("29.97"), 30000.0 / 1001}, {QStringLiteral("25"), 25.0},
@@ -428,9 +434,11 @@ inline QStringList rateChoices(const QList<Mode>& modes, const QString& format, 
         low = qMin(low, mode.minFps);
         high = qMax(high, mode.maxFps);
     }
+    // dshow reports 60.0002 / 29.97 for the NTSC rates: a little slack. The
+    // GV-USB2 direct's rates are exact (no 30 beside its 29.97)
+    const double slack = isGvusb2Direct(device) ? 0.001 : 0.05;
     for (const auto& rate : common) {
-        // dshow reports 60.0002 / 29.97 for the NTSC rates: a little slack
-        if (!listed || (rate.second >= low - 0.05 && rate.second <= high + 0.05)) {
+        if (!listed || (rate.second >= low - slack && rate.second <= high + slack)) {
             rates << rate.first;
         }
     }
@@ -443,6 +451,170 @@ inline QString rateArgument(const QString& choice) {
     if (choice == QStringLiteral("29.97")) return QStringLiteral("30000/1001");
     if (choice == QStringLiteral("23.976")) return QStringLiteral("24000/1001");
     return choice;
+}
+
+// ---- GV-USB2, direct (macOS)
+//
+// The I-O DATA GV-USB2 without a driver or a camera extension: on macOS no
+// driver claims the stick, so gvusb2-capture (GV-USB2-Universal, libusb)
+// drives it itself - no admin rights, nothing to install - and writes one
+// live Matroska stream: the picture (rawvideo UYVY 720x576 / 720x480,
+// interlaced, top field first) and the line input (PCM 48 kHz stereo)
+// together, timestamped (gvusb2-capture --mkv). ffmpeg reads it from a pipe
+// (the preview) or a FIFO (the vrecord script's recordings,
+// _uvc_gvusb2_input).
+//
+// Listed as "GV-USB2" (video) and "GV-USB2 Audio" (the stick's line input,
+// in the same stream), so choosing the video picks the audio
+// (pairedAudioDevice). Another audio device is opened beside it
+// (AVFoundation); "None" records a silent track. The stick serves one
+// program at a time.
+//
+// Its input (Composite / S-Video) and picture controls are the Device
+// controls panel's, as with a driver: the panel writes them to a file that
+// the capturing gvusb2-capture follows within 250 ms, and that process
+// writes the signal status to another (Gvusb2Controls / Gvusb2Status below;
+// GV-USB2-Universal src/tools/shared-controls.h). They are the device's,
+// kept for every program and the next capture.
+
+inline const QString kGvusb2Prefix = QStringLiteral("gvusb2:");
+inline const QString kGvusb2Video = QStringLiteral("gvusb2:video");
+inline const QString kGvusb2Audio = QStringLiteral("gvusb2:audio");
+
+// the video device (gvusb2:video; any gvusb2: id but the audio's)
+inline bool isGvusb2Direct(const QString& id) {
+    return id.startsWith(kGvusb2Prefix) && id != kGvusb2Audio;
+}
+
+// a saved video device id as listed now: the GV-USB2 direct's first ids
+// (gvusb2:composite / gvusb2:svideo, one per input, before the input became
+// a device control) are the device
+inline QString currentDeviceId(const QString& id) {
+    return isGvusb2Direct(id) ? kGvusb2Video : id;
+}
+
+inline QList<Device> gvusb2VideoDevices() {
+    return {{QStringLiteral("GV-USB2"), kGvusb2Video}};
+}
+
+// the picture controls, in shared-controls.h's order and with its ranges
+// and defaults (libgvusb2's calibrated levels)
+struct Gvusb2Control {
+    const char* key;     // in the controls file
+    const char* label;   // in the panel (its command-line name lowercased)
+    int maximum;         // minimum 0
+    int defaultValue;
+};
+inline constexpr Gvusb2Control kGvusb2Controls[] = {
+    {"brightness", "Brightness", 255, 128},
+    {"contrast", "Contrast", 255, 100},
+    {"saturation", "Saturation", 255, 128},
+    {"hue", "Hue", 255, 128},
+    {"sharpness", "Sharpness", 15, 0},
+};
+inline constexpr int kGvusb2ControlCount = int(sizeof(kGvusb2Controls) / sizeof(kGvusb2Controls[0]));
+
+struct Gvusb2Controls {
+    bool svideo = false;
+    int values[kGvusb2ControlCount] = {128, 100, 128, 128, 0};
+};
+
+// what the capturing gvusb2-capture last wrote
+struct Gvusb2Status {
+    bool read = false;        // there is a status file
+    bool fresh = false;       // written in the last 3 s (a capture runs or just ended)
+    qint64 pid = 0;           // the gvusb2-capture that wrote it
+    bool streaming = false;   // it captures (0: its last word, at its stop)
+    bool pal = false;         // the standard it captures in
+    bool svideo = false;      // the input it takes
+    bool present = false;     // video on that input
+    bool locked = false;      // sync locked
+    bool is50hz = false;      // the source's field rate (PAL-family)
+    quint64 frames = 0;
+    quint64 missing = 0;
+};
+
+// the folder of both files: ~/Library/Application Support/GV-USB2-Universal
+// on macOS, ${XDG_CONFIG_HOME:-~/.config}/gvusb2-universal elsewhere, or
+// GVUSB2_SHARED_DIR (also for gvusb2-capture: tests). Defined in Platform.cpp
+QString gvusb2SharedDir();
+Gvusb2Controls gvusb2LoadControls();   // the defaults where the file has none
+bool gvusb2SaveControls(const Gvusb2Controls& controls, QString* errorMessage);
+Gvusb2Status gvusb2LoadStatus();
+
+inline Device gvusb2AudioDevice() {
+    return {QStringLiteral("GV-USB2 Audio"), kGvusb2Audio};
+}
+
+// what the stick sends: PAL and NTSC, each at its one rate
+inline QList<Mode> gvusb2Modes() {
+    Mode pal;
+    pal.format = QStringLiteral("uyvy422");
+    pal.width = 720;
+    pal.height = 576;
+    pal.minFps = pal.maxFps = 25.0;
+    Mode ntsc = pal;
+    ntsc.height = 480;
+    ntsc.minFps = ntsc.maxFps = 30000.0 / 1001;
+    return {pal, ntsc};
+}
+
+// the standard the size or rate asks for: "pal", "ntsc", or empty (Auto:
+// gvusb2-capture detects the source's)
+inline QString gvusb2Standard(const QString& size, const QString& rate) {
+    if (size == QStringLiteral("720x576")) return QStringLiteral("pal");
+    if (size == QStringLiteral("720x480")) return QStringLiteral("ntsc");
+    if (rate == QStringLiteral("25")) return QStringLiteral("pal");
+    if (rate == QStringLiteral("29.97")) return QStringLiteral("ntsc");
+    return QString();
+}
+
+// gvusb2-capture's arguments: the stream to output ("-" = stdout)
+// (the input and picture controls: the shared controls file, so the panel
+// adjusts the running capture)
+inline QStringList gvusb2CaptureArguments(const QString& audioDevice, const QString& size, const QString& rate,
+                                          const QString& output) {
+    QStringList args{QStringLiteral("--mkv"), QStringLiteral("--stats-interval"), QStringLiteral("0")};
+    const QString standard = gvusb2Standard(size, rate);
+    if (!standard.isEmpty()) {
+        args << QStringLiteral("--standard") << standard;
+    }
+    if (audioDevice != kGvusb2Audio) {
+        args << QStringLiteral("--no-audio");
+    }
+    args << QStringLiteral("-o") << output;
+    return args;
+}
+
+// ffmpeg's input for the stream at 'input' (pipe:0, a FIFO): the stick's
+// audio is its second track (input 0), another audio device a second input
+inline QStringList gvusb2InputArguments(Api api, const QString& audioDevice, const QString& input, int* audioInput) {
+    QStringList args{QStringLiteral("-f"), QStringLiteral("matroska"), QStringLiteral("-thread_queue_size"), QStringLiteral("1024"),
+                     QStringLiteral("-i"), input};
+    int audio = -1;
+    if (audioDevice == kGvusb2Audio) {
+        audio = 0;
+    } else if (!audioDevice.isEmpty()) {
+        switch (api) {
+        case Api::AvFoundation:
+            args << QStringLiteral("-f") << QStringLiteral("avfoundation") << QStringLiteral("-thread_queue_size") << QStringLiteral("1024")
+                 << QStringLiteral("-i") << QStringLiteral("none:%1").arg(audioDevice);
+            break;
+        case Api::DShow:
+            args << QStringLiteral("-f") << QStringLiteral("dshow") << QStringLiteral("-thread_queue_size") << QStringLiteral("1024")
+                 << QStringLiteral("-i") << QStringLiteral("audio=%1").arg(audioDevice);
+            break;
+        case Api::V4l2:
+            args << QStringLiteral("-f") << QStringLiteral("alsa") << QStringLiteral("-thread_queue_size") << QStringLiteral("1024")
+                 << QStringLiteral("-i") << audioDevice;
+            break;
+        }
+        audio = 1;
+    }
+    if (audioInput) {
+        *audioInput = audio;
+    }
+    return args;
 }
 
 // ---- the capture input
@@ -463,6 +635,10 @@ struct Settings {
 // ffmpeg input arguments for the device; *audioInput = the input index that
 // carries the audio (-1: none - the caller adds silence if it needs a track)
 inline QStringList inputArguments(Api api, const Settings& s, int* audioInput) {
+    if (isGvusb2Direct(s.videoDevice)) {
+        // gvusb2-capture's stream on stdin (gvusb2CaptureArguments)
+        return gvusb2InputArguments(api, s.audioDevice, QStringLiteral("pipe:0"), audioInput);
+    }
     QStringList args;
     const bool haveFormat = !s.format.isEmpty() && s.format != kAuto;
     const bool haveSize = !s.size.isEmpty() && s.size != kAuto;

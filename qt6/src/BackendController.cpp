@@ -1225,6 +1225,15 @@ bool BackendController::listUvcDevices(QList<Uvc::Device>* video, QList<Uvc::Dev
         Uvc::parseAvfDevices(runListing(ffmpegPath(), {QStringLiteral("-hide_banner"), QStringLiteral("-f"), QStringLiteral("avfoundation"),
                                                        QStringLiteral("-list_devices"), QStringLiteral("true"), QStringLiteral("-i"), QString()}),
                              video, audio);
+        // the GV-USB2 direct, ahead of the system's devices: no driver claims
+        // it on macOS, so AVFoundation never lists it. Only for the UVC
+        // input (video asked for): the Audio tab records through AVFoundation
+        if (video && gvusb2DirectCount() > 0) {
+            *video = Uvc::gvusb2VideoDevices() + *video;
+            if (audio) {
+                audio->prepend(Uvc::gvusb2AudioDevice());
+            }
+        }
         break;
     case Uvc::Api::V4l2:
         if (video) {
@@ -1253,7 +1262,31 @@ QString BackendController::ffmpegDeviceList() const {
     return QFileInfo::exists(ffmpegPath()) ? runListing(ffmpegPath(), {QStringLiteral("-hide_banner"), QStringLiteral("-devices")}) : QString();
 }
 
+QString BackendController::gvusb2CapturePath() const {
+    return Platform::findTool(m_packageRoot, QStringLiteral("gvusb2-capture"));
+}
+
+int BackendController::gvusb2DirectCount() const {
+    const QString tool = gvusb2CapturePath();
+    if (tool.isEmpty()) {
+        return 0;
+    }
+    QProcess process;
+    hideConsole(&process);
+    process.setProcessChannelMode(QProcess::SeparateChannels);
+    process.start(tool, {QStringLiteral("--list")});
+    if (!process.waitForFinished(5000)) {
+        process.kill();
+        process.waitForFinished(1000);
+        return 0;
+    }
+    return int(QString::fromUtf8(process.readAllStandardOutput()).split(QLatin1Char('\n'), Qt::SkipEmptyParts).size());
+}
+
 QList<Uvc::Mode> BackendController::listUvcModes(const QString& videoDevice) const {
+    if (Uvc::isGvusb2Direct(videoDevice)) {
+        return Uvc::gvusb2Modes();
+    }
     if (videoDevice.isEmpty() || !QFileInfo::exists(ffmpegPath())) {
         return {};
     }
@@ -1284,6 +1317,14 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     if (!QFileInfo::exists(ffmpegPath())) {
         if (errorMessage) {
             *errorMessage = QStringLiteral("Could not find ffmpeg backend at %1").arg(QDir::toNativeSeparators(ffmpegPath()));
+        }
+        return false;
+    }
+    const bool gvusb2Direct = Uvc::isGvusb2Direct(settings.videoDevice);
+    const QString gvusb2Tool = gvusb2Direct ? gvusb2CapturePath() : QString();
+    if (gvusb2Direct && gvusb2Tool.isEmpty()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("The GV-USB2 needs gvusb2-capture (GV-USB2-Universal), which was not found beside Vrecord's tools.");
         }
         return false;
     }
@@ -1379,8 +1420,13 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     }
     FrameFeed::Attempt attempt;
     const QString name = config.value(QStringLiteral("UVC_VIDEO_DEVICE_NAME"), settings.videoDevice);
-    attempt.label = QStringLiteral("UVC %1 (%2)").arg(name, Uvc::apiName(Uvc::currentApi()));
+    attempt.label = QStringLiteral("UVC %1 (%2)").arg(name, gvusb2Direct ? QStringLiteral("USB direct") : Uvc::apiName(Uvc::currentApi()));
     attempt.arguments = arguments;
+    if (gvusb2Direct) {
+        // gvusb2-capture drives the stick; its stream is ffmpeg's stdin
+        attempt.sourceProgram = gvusb2Tool;
+        attempt.sourceArguments = Uvc::gvusb2CaptureArguments(settings.audioDevice, settings.size, settings.rate, QStringLiteral("-"));
+    }
     QList<FrameFeed::Attempt> attempts{attempt};
     // the scopes' feed, at the raster the device opens at (Auto not known
     // yet: SD 625); should the feed output not open, the preview runs without
