@@ -4250,8 +4250,13 @@ QStringList MainWindow::runSelfTest() {
             results << QStringLiteral("SKIP: ffmpeg has the %1 capture input for UVC devices (no ffmpeg-ma found - CI mode)").arg(inputName);
             results << QStringLiteral("SKIP: UVC devices listed through %1 (no ffmpeg-ma found - CI mode)").arg(Uvc::apiName(Uvc::currentApi()));
         } else {
-            check(QStringLiteral("ffmpeg has the %1 capture input for UVC devices").arg(inputName), hasInput(inputName),
-                  Uvc::currentApi() == Uvc::Api::V4l2
+            // a failure names the ffmpeg it ran and what that printed (a tool
+            // that does not start answers with a loader error, not a list)
+            const bool hasCapture = hasInput(inputName);
+            check(QStringLiteral("ffmpeg has the %1 capture input for UVC devices").arg(inputName), hasCapture,
+                  !hasCapture ? QStringLiteral("%1 -devices: %2").arg(QDir::toNativeSeparators(m_backend.ffmpegExecutable()),
+                                                                      devices.simplified().left(400))
+                  : Uvc::currentApi() == Uvc::Api::V4l2
                       ? QStringLiteral("alsa audio: %1").arg(hasInput(QStringLiteral("alsa")) ? QStringLiteral("yes") : QStringLiteral("NO - only silent tracks"))
                       : QString());
             check(QStringLiteral("UVC devices listed through %1").arg(Uvc::apiName(Uvc::currentApi())), listed,

@@ -53,9 +53,16 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          brew install bison flex texinfo libxml2 libxslt automake autoconf
+          # GitHub's Intel image links python.org Pythons into /usr/local/bin
+          # (idle3.15, pip3.15 ...), Homebrew's prefix there: Homebrew's own
+          # python@3.x (a qtbase dependency) then could not link and the whole
+          # install failed ("Could not symlink bin/idle3.15")
+          if [ "$(brew --prefix)" = /usr/local ] ; then
+            find /usr/local/bin -maxdepth 1 -type l -lname '*Library/Frameworks/Python.framework*' -print -delete || true
+          fi
+          brew install --overwrite bison flex texinfo libxml2 libxslt automake autoconf
           # the Qt6 frontend (per-architecture builds; Homebrew's Qt is single-arch)
-          if [ "$ARCH" != universal ] ; then brew install cmake ninja qtbase ; fi
+          if [ "$ARCH" != universal ] ; then brew install --overwrite cmake ninja qtbase ; fi
           # vrecord's own ffmpeg-ma (Release/build-ffmpeg-macos.sh): its build
           # tools + the libraries it bundles
           if [ "$ARCH" != universal ] ; then
@@ -122,7 +129,15 @@ jobs:
           if ./qt6/build/VrecordQt6.app/Contents/MacOS/VrecordQt6 --self-test ; then
             echo "self-test passed" ; grep -c '^PASS' "$LOGDIR/VrecordQt6-selftest.log"
           else
-            echo "::error::VrecordQt6 --self-test failed" ; cat "$LOGDIR/VrecordQt6-selftest.log" || true ; exit 1
+            echo "::error::VrecordQt6 --self-test failed" ; cat "$LOGDIR/VrecordQt6-selftest.log" || true
+            # the ffmpeg-ma the checks ran, and whether it starts at all
+            FF="$(command -v ffmpeg-ma || true)" ; echo "--- ffmpeg-ma: ${FF:-none on PATH}"
+            if [ -n "$FF" ] ; then
+              "$FF" -hide_banner -devices 2>&1 | head -25 || true
+              otool -L "$FF" | head -40 || true
+              ls -la "$(dirname "$FF")/../lib" 2>&1 | head -60 || true
+            fi
+            exit 1
           fi
           echo "QT6_BUILD=$PWD/qt6/build" >> "$GITHUB_ENV"
 
