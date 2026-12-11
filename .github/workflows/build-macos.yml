@@ -136,7 +136,7 @@ jobs:
             if [ -n "$FF" ] ; then
               "$FF" -hide_banner -devices 2>&1 | head -25 || true
               otool -L "$FF" | head -40 || true
-              ls -la "$(dirname "$FF")/../lib" 2>&1 | head -60 || true
+              ls -la "$(dirname "$FF")/../ffmpeg-lib" 2>&1 | head -60 || true
             fi
             exit 1
           fi
@@ -147,6 +147,16 @@ jobs:
           chmod +x Release/build-mac-app.sh
           # QT6_BUILD (set above) adds "vrecord Qt6.app" (vrecord-qt6_*.app.zip) beside the GTK bundle
           ./Release/build-mac-app.sh
+          # the bundles' own ffmpeg-ma must start (its libraries came along)
+          for app in Release/artifacts/*.app ; do
+            FF="$app/Contents/Resources/bin/ffmpeg-ma"
+            [ -x "$FF" ] || continue
+            if OUT="$("$FF" -hide_banner -version 2>&1 < /dev/null)" ; then
+              echo "ok  $FF starts"
+            else
+              echo "::error::$FF does not start" ; printf '%s\n' "$OUT" | head -8 ; exit 1
+            fi
+          done
 
       - name: Collect artifacts
         run: |

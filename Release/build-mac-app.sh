@@ -56,14 +56,19 @@ if [ -x "$ROOT/bin/vrecord" ] || ./Release_Mac.sh 2>&1; then
     # copy the built files from vrecord_ROOT
     cp -a "$ROOT/bin/"* "$MACOS/" 2>/dev/null || true
     cp -a "$ROOT/share/vrecord/Resources/"* "$RESOURCES/share/vrecord/Resources/" 2>/dev/null || true
-    # Mirror the pkg layout (bin/, lib/, app/, share/) under Resources so
-    # relative references resolve: gtkdialog links its GTK dylibs via
-    # @loader_path/../lib, bin/mpv is a symlink to ../app/mpv.app, and
-    # cowsay looks for ../share/cowsay. (A previous copy into Frameworks/
-    # left gtkdialog unable to load its libraries.)
+    # Mirror the pkg layout (bin/, lib/, ffmpeg-lib/, app/, share/) under
+    # Resources so relative references resolve: gtkdialog links its GTK
+    # dylibs via @loader_path/../lib, vrecord's own ffmpeg-ma build its
+    # libraries via @loader_path/../ffmpeg-lib, bin/mpv is a symlink to
+    # ../app/mpv.app, and cowsay looks for ../share/cowsay. (A previous copy
+    # into Frameworks/ left gtkdialog unable to load its libraries.)
     mkdir -p "$RESOURCES/lib" "$RESOURCES/app" "$RESOURCES/share"
     cp -a "$ROOT/lib/vrecord/bin/"* "$RESOURCES/bin/" 2>/dev/null || true
     cp -a "$ROOT/lib/vrecord/lib/"* "$RESOURCES/lib/" 2>/dev/null || true
+    if [ -d "$ROOT/lib/vrecord/ffmpeg-lib" ]; then
+        mkdir -p "$RESOURCES/ffmpeg-lib"
+        cp -a "$ROOT/lib/vrecord/ffmpeg-lib/"* "$RESOURCES/ffmpeg-lib/"
+    fi
     cp -a "$ROOT/lib/vrecord/app/"* "$RESOURCES/app/" 2>/dev/null || true
     cp -a "$ROOT/lib/vrecord/share/"* "$RESOURCES/share/" 2>/dev/null || true
 else

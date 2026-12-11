@@ -14,12 +14,12 @@
 # Self-contained: libav* are static; HarfBuzz (minimal: no GLib / ICU /
 # Cairo) and OpenJPEG are built static; the Homebrew libraries it still links
 # (FreeType, SDL2, x264, openh264, opus, fribidi, libpng, brotli ...) are
-# copied into lib/ and relinked to @loader_path/../lib by dylibbundler, then
-# ad-hoc signed. The result needs no Homebrew at runtime.
+# copied into ffmpeg-lib/ and relinked to @loader_path/../ffmpeg-lib by
+# dylibbundler, then ad-hoc signed. The result needs no Homebrew at runtime.
 #
 #   bash Release/build-ffmpeg-macos.sh [OUT_DIR]
 #     OUT_DIR (default $HOME/vrecord-build/ffmpeg-ma-macos):
-#       bin/ffmpeg-ma bin/ffplay-ma bin/ffprobe-ma  lib/*.dylib  BUILDINFO
+#       bin/ffmpeg-ma bin/ffplay-ma bin/ffprobe-ma  ffmpeg-lib/*.dylib  BUILDINFO
 #
 # Build tools / libraries (CI installs them):
 #   brew install pkg-config nasm meson ninja cmake sdl2 freetype fribidi x264 openh264 opus dylibbundler
@@ -151,22 +151,27 @@ make install
 # ---------------------------------------------------------------- self-contained bundle
 step "bundle into $OUT"
 rm -rf "$OUT"
-mkdir -p "$OUT/bin" "$OUT/lib"
+mkdir -p "$OUT/bin" "$OUT/ffmpeg-lib"
 for prog in ffmpeg ffplay ffprobe ; do
     cp -f "$WORK/install/bin/$prog" "$OUT/bin/${prog}-ma"
 done
+# ffmpeg-lib/, not lib/: the packages' lib/ holds gtkdialog's x86_64 GTK
+# libraries, and some share these names (libX11, libXau, libfreetype,
+# libpng16, libfribidi ...): copied over these, an arm64 ffmpeg-ma would not
+# load. A folder beside bin/ keeps @loader_path/../ffmpeg-lib/ right for the
+# programs and for the libraries alike.
 dylibbundler -of -b -cd \
     -x "$OUT/bin/ffmpeg-ma" -x "$OUT/bin/ffplay-ma" -x "$OUT/bin/ffprobe-ma" \
-    -d "$OUT/lib" -p "@loader_path/../lib/"
+    -d "$OUT/ffmpeg-lib" -p "@loader_path/../ffmpeg-lib/"
 # relinked files lost their signatures: ad-hoc sign again (arm64 refuses unsigned code)
-for f in "$OUT"/lib/*.dylib "$OUT"/bin/* ; do
+for f in "$OUT"/ffmpeg-lib/*.dylib "$OUT"/bin/* ; do
     [[ -f "$f" ]] && codesign --force -s - "$f"
 done
 
 # ---------------------------------------------------------------- checks
 step "checks"
 FAILS=0
-for f in "$OUT"/bin/* "$OUT"/lib/*.dylib ; do
+for f in "$OUT"/bin/* "$OUT"/ffmpeg-lib/*.dylib ; do
     [[ -f "$f" ]] || continue
     if otool -L "$f" | tail -n +2 | grep -E "^[[:space:]]*(/usr/local/|/opt/homebrew/)" > /dev/null ; then
         echo "::error::$(basename "$f") still loads a Homebrew library:" ; otool -L "$f" | grep -E "(/usr/local/|/opt/homebrew/)"
