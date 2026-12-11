@@ -29,7 +29,7 @@ gallery() {
     [[ $# -gt 0 ]] || return 0
     echo "## Screenshots"
     echo
-    echo "The Qt6 GUI on Windows, with default settings. Click any image for full size."
+    echo "The Qt6 GUI on Windows with default settings, its test signal running (looped back to the input). Click any image for full size."
     echo
     local files=("$@") i left right
     for (( i = 0; i < ${#files[@]}; i += 2 )) ; do

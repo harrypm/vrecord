@@ -82,7 +82,7 @@ bash Release/ci/windows-update-tests.sh  Release/artifacts/vrecord-qt6_windows_<
 
 - **Package tests**: every bundled tool starts with only the package on `PATH`; ffmpeg-ma's DeckLink, drawtext and audio encoders work; dvpackager runs end to end. In the Qt6 package they also run `Vrecord.exe --self-test`, offscreen. Set `VRECORD_TEST_SKIP_SELFTEST=1` when a running Vrecord has the card open.
 - **Update tests**: the updater (check, download, SHA256 check, apply), the silent installer and the uninstaller, against a fake local release.
-- **Screenshots**: `QT_QPA_PLATFORM=offscreen Vrecord.exe --screenshots <folder>` saves one PNG per tab. They use default settings, and any path under the home folder shows as `~`.
+- **Screenshots**: `QT_QPA_PLATFORM=offscreen Vrecord.exe --screenshots <folder>` saves one PNG per tab. They use default settings, and any path under the home folder shows as `~`. The default test signal (SMPTE SD bars 75%, NTSC) is drawn once by the bundled ffmpeg, from the same filters the card gets, and shown running at its frame rate: in both preview panes (as if looped back to the input), the level meters and the scopes.
 
 ## Linux
 
@@ -171,6 +171,8 @@ Each line is released on its own, from its own tag.
    - `@TAG@` becomes the release tag;
    - `@DL@` becomes the release's download address, so `[Installer](@DL@/vrecord-qt6_x.y.z_windows_x86_64_setup.exe)` links the file;
    - a line holding only `@SCREENSHOTS@` becomes the screenshot gallery (Qt6).
+
+   Order: **Downloads** first (the table, `SHA256SUMS.txt`, the install notes), then the `@SCREENSHOTS@` line, then **Highlights**, **Bug Fixes** and **What's Changed**.
 
    Without a notes file, GitHub's generated notes are used. A Qt6 release's screenshots are also pushed to the `release-assets` branch (`<tag>/`). The gallery loads them from there.
 3. **Publish the release** (a full release, not a draft: a draft starts no release run): on GitHub, *Releases → Draft a new release*, with the tag `v1.1.0` (Qt6) or `v2026.12.01-gtk` (GTK) on the commit to release, then **Publish**. From the command line: `gh release create v1.1.0 --target <commit> --title "Vrecord v1.1.0" --notes "Building..."`.

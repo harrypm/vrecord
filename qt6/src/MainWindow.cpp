@@ -3886,7 +3886,60 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
             userScopeSettings.insert(key, settings.value(key));
         }
     }
-    m_scopeHub->inject(Scopes::colourBars(720, 576, 625));
+    // a test signal running, as on a capture machine with the card's output
+    // looped back to its input: one frame of the configured pattern (the
+    // defaults: SMPTE SD bars 75%, NTSC) drawn by ffmpeg as the card gets it,
+    // sent again at the signal's frame rate to both panes, the meters and the
+    // scopes. Without ffmpeg: the scopes' own 75% bars and empty panes.
+    // (the pattern, standard and aspect as the controls show them: a fresh
+    // config holds only what was saved)
+    syncConfigFromUi();
+    BackendController::TestSignalStill still;
+    QString stillError;
+    const bool haveStill = m_backend.renderTestSignalStill(m_config, &still, &stillError);
+    // paced by the clock, not the timer's interval (Windows timers are too
+    // coarse for 29.97): a frame on the first tick after each frame time, and
+    // after a stall (a grab) on from now, without a burst of catch-up frames
+    QElapsedTimer signalClock;
+    qint64 signalFrames = 0;
+    QTimer signalFeed;
+    if (haveStill) {
+        const double fps = still.mode.fps() > 0 ? still.mode.fps() : 25.0;
+        connect(&signalFeed, &QTimer::timeout, this, [this, &still, &signalClock, &signalFrames, fps] {
+            const qint64 due = qint64(double(signalClock.nsecsElapsed()) * fps / 1e9);
+            if (due <= signalFrames) {
+                return;
+            }
+            signalFrames = due;
+            m_inputView->setFrame(still.picture);
+            m_outputView->setFrame(still.picture);
+            m_previewMeter->setLevels(still.peakDb, still.rmsDb);
+            m_outputMeter->setLevels(still.peakDb, still.rmsDb);
+            m_scopeHub->inject(still.scope);
+        });
+        signalFeed.setTimerType(Qt::PreciseTimer);
+        signalClock.start();
+        signalFeed.start(2);
+    } else {
+        fprintf(stderr, "screenshots: no test signal picture (%s); the scopes show their own bars\n", qPrintable(stillError));
+        m_scopeHub->inject(Scopes::colourBars(720, 576, 625));
+    }
+    // what the window shows while that signal runs: the panes' lines, the
+    // ticked Test signal output, Stop Preview (signals blocked: nothing starts)
+    const auto showSignalRunning = [this, haveStill, &still](bool uvcInput) {
+        if (!haveStill) {
+            return;
+        }
+        m_inputView->setCaption(uvcInput ? QString() : still.inputCaption);
+        m_outputView->setCaption(still.outputCaption);
+        {
+            const QSignalBlocker block(m_testSignalOutputCheck);
+            m_testSignalOutputCheck->setChecked(true);
+        }
+        updateDerivedState();   // the notes and summaries say so too
+        m_previewToggleButton->setText(QStringLiteral("Stop Preview"));
+        m_previewToggleButton->setIcon(builtinIcon(QStyle::SP_MediaStop));
+    };
     // neutral sample values, so the derived fields (output filename,
     // warnings) look like a real session
     // a folder that exists on every install and belongs to no user
@@ -3899,11 +3952,26 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
     m_idEdit->setText(QStringLiteral("Tape_0001"));
     m_technicianEdit->setText(QStringLiteral("Operator"));
     updateDerivedState();
-    resize(1380, 920);
+    // tall enough for the Video Preview page with 4:3 pictures in both panes
+    resize(1380, 1030);
     show();
     const auto settle = [] {
         for (int i = 0; i < 10; ++i) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        }
+    };
+    // events for MS of real time (timers fire on time: the running signal's
+    // frames keep coming)
+    const auto runFor = [](int ms) {
+        QEventLoop loop;
+        QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+    // before a grab: the panes' fps and the scopes' frames/s are measured
+    // over the last second, so a little more than that of the signal
+    const auto signalSecond = [&runFor, haveStill] {
+        if (haveStill) {
+            runFor(1200);
         }
     };
     settle();
@@ -3914,8 +3982,7 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
     QElapsedTimer waited;
     waited.start();
     while (m_componentsChecking && waited.elapsed() < 60000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
-        QThread::msleep(50);
+        runFor(50);
     }
     settle();
     // the home folder (user name) never appears in an image: every path
@@ -3955,6 +4022,9 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
     for (int i = 0; i < m_tabs->count(); ++i) {
         m_tabs->setCurrentIndex(i);
         settle();
+        showSignalRunning(false);
+        signalSecond();
+        showSignalRunning(false);   // (the window's own refreshes ran meanwhile)
         scrubAll();
         settle();
         QString slug = m_tabs->tabText(i).toLower();
@@ -3985,6 +4055,9 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
         }
         placeUvcControls();
         settle();
+        showSignalRunning(true);
+        signalSecond();
+        showSignalRunning(true);
         scrubAll();
         settle();
         const QString path = QDir(folder).filePath(QStringLiteral("vrecord-qt6-01-video-preview-uvc.png"));
@@ -4003,6 +4076,9 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
         group->setLayoutMode(2);
         group->resize(1280, 760);
         settle();
+        m_scopeHub->refresh();   // the new views draw the current frame (also without the feed)
+        signalSecond();
+        settle();
         settle();
         const QString path = QDir(folder).filePath(QStringLiteral("vrecord-qt6-08-scopes.png"));
         if (group->grab().save(path)) {
@@ -4018,6 +4094,16 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
             settings.setValue(QStringLiteral("scopes/") + it.key(), it.value());
         }
     }
+    signalFeed.stop();
+    if (haveStill) {
+        const QSignalBlocker block(m_testSignalOutputCheck);
+        m_testSignalOutputCheck->setChecked(false);
+    }
+    m_inputView->setCaption(QString());
+    m_inputView->clearFrame();
+    m_outputView->setCaption(QString());
+    m_outputView->clearFrame(QStringLiteral("No hardware output running"));
+    updatePreviewButton();
     m_autosaveTimer->stop();
     removeScratch();
     return saved;

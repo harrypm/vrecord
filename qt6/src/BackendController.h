@@ -4,6 +4,7 @@
 #include "UvcCapture.h"
 #include "VideoModes.h"
 #include "VrecordConfig.h"
+#include "scopes/ScopeTypes.h"
 
 #include <QHash>
 #include <QImage>
@@ -86,6 +87,20 @@ public:
     // the standard the test signal goes out in (Output Standard; Auto: the
     // pattern's own, else the capture Standard)
     VideoMode outputModeForTestSignal(const VrecordConfig& config) const;
+
+    // --screenshots: one frame of the test signal this config sets up
+    // (pattern, standard, SD aspect), drawn by ffmpeg from the source and
+    // filters the card gets, plus the levels of its test tone
+    struct TestSignalStill {
+        VideoMode mode;
+        QImage picture;          // at the output pane's raster (display aspect)
+        Scopes::Frame scope;     // 10-bit 4:2:2, HD halved: as the live scope feed
+        QVector<float> peakDb;   // the test tone, a channel
+        QVector<float> rmsDb;
+        QString outputCaption;   // the running test signal's line on the output pane
+        QString inputCaption;    // a card input in this standard, as the input pane shows it
+    };
+    bool renderTestSignalStill(const VrecordConfig& config, TestSignalStill* still, QString* errorMessage = nullptr) const;
 
     // managed file playout transport (pause holds the card on the exact frame)
     bool togglePauseFileOutput();

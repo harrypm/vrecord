@@ -90,6 +90,7 @@ private:
     // frames per second for the status line
     QTimer* m_statusTimer = nullptr;
     quint64 m_countedFrames = 0;
+    quint64 m_injectedFrames = 0;
     QElapsedTimer m_countClock;
     int m_width = 0;
     int m_height = 0;

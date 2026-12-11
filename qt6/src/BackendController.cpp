@@ -2514,6 +2514,127 @@ VideoMode BackendController::outputModeForTestSignal(const VrecordConfig& config
     return mode.isValid() ? mode : VideoModes::forStandard(QStringLiteral("NTSC"));
 }
 
+bool BackendController::renderTestSignalStill(const VrecordConfig& config, TestSignalStill* still, QString* errorMessage) const {
+    const auto fail = [errorMessage](const QString& message) {
+        if (errorMessage) {
+            *errorMessage = message;
+        }
+        return false;
+    };
+    if (!still) {
+        return fail(QStringLiteral("no result to fill"));
+    }
+    if (!QFileInfo::exists(ffmpegPath())) {
+        return fail(QStringLiteral("ffmpeg not found at %1").arg(QDir::toNativeSeparators(ffmpegPath())));
+    }
+    const QString pattern = config.value(QStringLiteral("TEST_SIGNAL_PATTERN_CHOICE")).trimmed();
+    VideoMode mode = outputModeForTestSignal(config);
+    // a pattern specified at an HD / UHD raster is drawn there, as the card gets it
+    const QString locked = lockedPatternSize(pattern);
+    if (!locked.isEmpty() && mode.size() != locked) {
+        const VideoMode lockedMode = VideoModes::forCode(locked.startsWith(QStringLiteral("3840")) ? QStringLiteral("4k30") : QStringLiteral("Hp30"));
+        if (lockedMode.isValid()) {
+            mode = lockedMode;
+        }
+    }
+    const bool sd = mode.formatCode == QStringLiteral("ntsc") || mode.formatCode == QStringLiteral("pal");
+    const double aspect = sd ? VideoModes::displayAspect(mode, config.value(QStringLiteral("ASPECT_RATIO_CHOICE")))
+                             : (mode.height > 0 ? double(mode.width) / mode.height : 16.0 / 9.0);
+    int width = 0;
+    int height = 0;
+    VideoModes::previewSize(mode.height, aspect, &width, &height);
+    // the scope feed: SD at its own raster, HD halved (scopeFeedArguments)
+    const int scopeWidth = sd ? mode.width : (mode.width / 2) & ~1;
+    const int scopeHeight = sd ? mode.height : mode.height / 2;
+    const QString chain = videoFilterChainForPattern(pattern, mode, Platform::resourcesDir(m_packageRoot)).join(QLatin1Char(','));
+    const QString source = testVideoSourceForPattern(pattern, mode);
+    QString stderrTail;
+    const auto run = [this, &stderrTail](const QStringList& arguments, QByteArray* out, bool wantStderr) {
+        QProcess ffmpeg;
+        hideConsole(&ffmpeg);
+        ffmpeg.start(ffmpegPath(), arguments);
+        if (!ffmpeg.waitForFinished(20000)) {
+            ffmpeg.kill();
+            ffmpeg.waitForFinished(2000);
+            stderrTail = QStringLiteral("ffmpeg did not finish within 20 s");
+            return false;
+        }
+        const QByteArray err = ffmpeg.readAllStandardError();
+        stderrTail = QString::fromUtf8(err).trimmed().section(QLatin1Char('\n'), -3);
+        *out = wantStderr ? err : ffmpeg.readAllStandardOutput();
+        return ffmpeg.exitStatus() == QProcess::NormalExit && ffmpeg.exitCode() == 0;
+    };
+    // one frame through the pattern's filters, then the given tail
+    const auto frame = [&](const QString& tail, QByteArray* out) {
+        return run({QStringLiteral("-nostdin"), QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"), QStringLiteral("error"),
+                    QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"), source,
+                    QStringLiteral("-vf"), chain.isEmpty() ? tail : chain + QLatin1Char(',') + tail,
+                    QStringLiteral("-frames:v"), QStringLiteral("1"), QStringLiteral("-an"),
+                    QStringLiteral("-f"), QStringLiteral("rawvideo"), QStringLiteral("pipe:1")},
+                   out, false);
+    };
+
+    // the output pane's picture: as launchManagedTestSignal scales it
+    QByteArray data;
+    const qsizetype pictureBytes = qsizetype(width) * height * 4;
+    if (!frame(QStringLiteral("format=yuv422p10le,scale=%1:%2:flags=fast_bilinear,format=bgra").arg(width).arg(height), &data)
+        || data.size() < pictureBytes) {
+        return fail(QStringLiteral("could not draw %1 (%2)").arg(pattern, stderrTail));
+    }
+    QImage picture(width, height, QImage::Format_RGB32);
+    std::memcpy(picture.bits(), data.constData(), size_t(pictureBytes));
+
+    // the scopes' frame: yuv422p10le planes (little-endian samples)
+    const qsizetype scopeBytes = Scopes::frameBytes(scopeWidth, scopeHeight, 10);
+    const QString scopeTail = sd ? QStringLiteral("format=yuv422p10le")
+                                 : QStringLiteral("scale=%1:%2:flags=neighbor,format=yuv422p10le").arg(scopeWidth).arg(scopeHeight);
+    if (!frame(scopeTail, &data) || data.size() < scopeBytes) {
+        return fail(QStringLiteral("could not draw %1 for the scopes (%2)").arg(pattern, stderrTail));
+    }
+    Scopes::Frame scope;
+    scope.width = scopeWidth;
+    scope.height = scopeHeight;
+    scope.lines = mode.height == 576 ? 625 : (sd ? 525 : 0);
+    scope.sourceWidth = mode.width;
+    const size_t lumaSamples = size_t(scopeWidth) * size_t(scopeHeight);
+    const size_t chromaSamples = size_t(scopeWidth / 2) * size_t(scopeHeight);
+    scope.y.resize(lumaSamples);
+    scope.cb.resize(chromaSamples);
+    scope.cr.resize(chromaSamples);
+    const char* planes = data.constData();
+    std::memcpy(scope.y.data(), planes, lumaSamples * 2);
+    std::memcpy(scope.cb.data(), planes + lumaSamples * 2, chromaSamples * 2);
+    std::memcpy(scope.cr.data(), planes + (lumaSamples + chromaSamples) * 2, chromaSamples * 2);
+
+    // the test tone's levels: astats over a fifth of a second
+    QVector<float> peak;
+    QVector<float> rms;
+    const QString audio = config.value(QStringLiteral("TEST_SIGNAL_AUDIO_CHOICE")).trimmed();
+    if (run({QStringLiteral("-nostdin"), QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"), QStringLiteral("info"),
+             QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"), testAudioSource(audio), QStringLiteral("-t"), QStringLiteral("0.2"),
+             QStringLiteral("-af"), QStringLiteral("astats=measure_perchannel=Peak_level+RMS_level:measure_overall=none"),
+             QStringLiteral("-f"), QStringLiteral("null"), QStringLiteral("-")},
+            &data, true)) {
+        static const QRegularExpression level(QStringLiteral("(Peak|RMS) level dB: (\\S+)"));
+        auto it = level.globalMatch(QString::fromUtf8(data));
+        while (it.hasNext()) {
+            const QRegularExpressionMatch match = it.next();
+            bool ok = false;
+            const float db = match.captured(2).toFloat(&ok);
+            (match.captured(1) == QStringLiteral("Peak") ? peak : rms) << (ok ? qMax(db, -120.0f) : -120.0f);
+        }
+    }
+
+    still->mode = mode;
+    still->picture = picture;
+    still->scope = std::move(scope);
+    still->peakDb = peak;
+    still->rmsDb = rms;
+    still->outputCaption = QStringLiteral("test signal: %1, %2").arg(pattern, describeMode(mode.formatCode));
+    still->inputCaption = QStringLiteral("format %1").arg(mode.formatCode);
+    return true;
+}
+
 // The test signal's card mode: the output standard (Auto: the capture
 // Standard), or the raster a locked HD/UHD pattern is specified at - always
 // one the card lists. A locked raster keeps its size at the highest rate of the

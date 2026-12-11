@@ -89,6 +89,7 @@ void ScopeHub::inject(const Scopes::Frame& frame) {
     m_width = frame.width;
     m_height = frame.height;
     m_lines = frame.lines;
+    ++m_injectedFrames;
     m_feed->inject(frame);
 }
 
@@ -142,7 +143,10 @@ void ScopeHub::schedule(bool force) {
 }
 
 void ScopeHub::updateStatus() {
-    const quint64 received = m_feed->framesReceived();
+    // frames drawn from: the feed's, and injected ones (--screenshots sends
+    // its test signal frame at the signal's rate); framesReceived() stays the
+    // feed's own count
+    const quint64 received = m_feed->framesReceived() + m_injectedFrames;
     const double seconds = m_countClock.restart() / 1000.0;
     const double rate = seconds > 0.0 ? (received - m_countedFrames) / seconds : 0.0;
     m_countedFrames = received;
