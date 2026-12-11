@@ -143,9 +143,13 @@ jobs:
         run: |
           QT="$HOME/Qt/6.8.3/gcc_64"
           if [ ! -x "$QT/bin/qmake" ] ; then
-            python3 -m pip --version > /dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y python3-pip ; }
-            python3 -m pip install --user --quiet "aqtinstall==3.1.*"
-            python3 -m aqt install-qt linux desktop 6.8.3 linux_gcc_64 --outputdir "$HOME/Qt"
+            # aqtinstall in a venv of the system Python: brew's python3 (on
+            # the PATH by now) refuses pip installs (PEP 668)
+            VENV="$HOME/aqt-venv"
+            /usr/bin/python3 -m venv "$VENV" 2> /dev/null \
+              || { sudo apt-get update -qq && sudo apt-get install -y python3-venv && /usr/bin/python3 -m venv "$VENV" ; }
+            "$VENV/bin/python" -m pip install --quiet "aqtinstall==3.1.*"
+            "$VENV/bin/python" -m aqt install-qt linux desktop 6.8.3 linux_gcc_64 --outputdir "$HOME/Qt"
           fi
           test -x "$QT/bin/qmake" || { echo "::error::Qt 6.8.3 is not installed in $QT"; exit 1; }
           "$QT/bin/qmake" -query QT_VERSION
