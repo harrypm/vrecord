@@ -128,15 +128,37 @@ jobs:
           dvrescue --version
           cd "$GITHUB_WORKSPACE"
 
-      # Qt from aqt, not apt: Ubuntu 22.04 has 6.2, and the packages bundle it
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
+      # Qt from aqt, not apt: Ubuntu 22.04 has 6.2, and the packages bundle it.
+      # aqtinstall is run directly (install-qt-action's inner "uses: $/action"
+      # is GitHub-only syntax: the self-hosted Forgejo runners reject it, so
+      # every Qt6 step was skipped there); cached on the Qt version
+      - name: Restore Qt
+        id: qtcache
+        uses: actions/cache/restore@v5
         with:
-          version: "6.8.3"
-          host: linux
-          target: desktop
-          arch: linux_gcc_64
-          cache: true
+          path: ~/Qt/6.8.3
+          key: qt-6.8.3-linux_gcc_64-aqt3.1
+
+      - name: Install Qt
+        run: |
+          QT="$HOME/Qt/6.8.3/gcc_64"
+          if [ ! -x "$QT/bin/qmake" ] ; then
+            python3 -m pip --version > /dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y python3-pip ; }
+            python3 -m pip install --user --quiet "aqtinstall==3.1.*"
+            python3 -m aqt install-qt linux desktop 6.8.3 linux_gcc_64 --outputdir "$HOME/Qt"
+          fi
+          test -x "$QT/bin/qmake" || { echo "::error::Qt 6.8.3 is not installed in $QT"; exit 1; }
+          "$QT/bin/qmake" -query QT_VERSION
+          echo "QT_ROOT_DIR=$QT" >> "$GITHUB_ENV"
+          echo "Qt6_DIR=$QT/lib/cmake/Qt6" >> "$GITHUB_ENV"
+          echo "$QT/bin" >> "$GITHUB_PATH"
+
+      - name: Save Qt
+        if: steps.qtcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/Qt/6.8.3
+          key: qt-6.8.3-linux_gcc_64-aqt3.1
 
       # the Qt6 packages' runtime tools (ffmpeg-ma, gtkdialog, deckcontrol,
       # dvrescue, ...) from pinned sources, without Homebrew; cached on the
