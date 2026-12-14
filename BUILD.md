@@ -127,7 +127,7 @@ Every tool in the Qt6 packages is vendored: `Release/build-linux-deps.sh` builds
 | gnuplot | 6.0.3 | built (gd terminals) |
 | cowsay | 3.8.4 | built |
 | timecodexml2webvtt | 0.2 | built |
-| mkvmerge, mkvinfo, mkvextract, mkvpropedit | MKVToolNix 103.0 | upstream AppImage, unpacked with its libraries |
+| mkvmerge, mkvinfo, mkvextract, mkvpropedit | MKVToolNix 103.0 | upstream AppImage, unpacked with only the libraries the four tools load |
 
 ### GTK
 

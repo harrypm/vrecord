@@ -6,6 +6,13 @@
 # found with ldd and dpkg -S. The t64 packages of Ubuntu 24.04 / Debian 13
 # Provide these (pre-t64) names, so a build on Ubuntu 22.04 installs there.
 #
+# A bundled library is looked at with its own folder on the search path: it
+# is loaded alongside its neighbours (by an executable whose RPATH names that
+# folder), so a neighbour is never a system dependency. Every package found
+# must be one an apt archive offers: a package that is only installed on the
+# build machine (vrecord-qt6 1.2.0 asked for libssl1.1, which no current
+# Ubuntu / Debian / Mint has) stops the build.
+#
 # usage: linux-deb-depends.sh <root>
 set -euo pipefail
 ROOT="$(cd "${1:?usage: $0 <root>}" && pwd)"
@@ -17,7 +24,8 @@ DEPS="$(
         # brew's tools run on the glibc bundled with them (see
         # linux-bundle-tools.sh): the system's ldd cannot list them
         case "$F" in */lib/vrecord/brew/*) continue ;; esac
-        /usr/bin/ldd "$F" 2> /dev/null | awk '/=> \// { print $3 }' || true
+        LD_LIBRARY_PATH="$(dirname "$F")" /usr/bin/ldd "$F" 2> /dev/null |
+            awk '/=> \// { print $3 }' || true
     done | { grep -v "^$ROOT/" || true; } | sort -u |
     while read -r LIB; do
         dpkg -S "$LIB" 2> /dev/null || dpkg -S "$(readlink -f "$LIB")" 2> /dev/null ||
@@ -28,5 +36,17 @@ DEPS="$(
     sed 's/^libjack-jackd2-0$/libjack-jackd2-0 | libjack0/' |
     paste -sd, - | sed 's/,/, /g'
 )"
+# every package must come from an apt archive, not only the local dpkg status
+BAD=""
+for P in $(sed 's/ | [^,]*//g; s/,/ /g' <<< "$DEPS"); do
+    apt-cache policy "$P" 2> /dev/null |
+        awk '/^ +[0-9]+ [a-z]+:/ { ok = 1 } END { exit !ok }' ||
+        BAD="$BAD $P"
+done
+if [ -n "$BAD" ]; then
+    echo "ERROR: no apt archive offers:$BAD (installed on this machine only?)" >&2
+    echo "       the bundled files that load them: run ldd on $ROOT" >&2
+    exit 1
+fi
 GLIBC="$(getconf GNU_LIBC_VERSION | awk '{ print $2 }')"
 echo "libc6 (>= ${GLIBC}), libgcc-s1, libstdc++6, bash (>= 4)${DEPS:+, $DEPS}"

@@ -419,6 +419,25 @@ print(struct.unpack_from("<Q", h, 0x28)[0] + struct.unpack_from("<H", h, 0x3A)[0
         patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$OUT/opt/mkvtoolnix/bin/$t"
     done
 fi
+# only the libraries the four tools load stay: the AppImage's lib/ is the
+# GUI's (Qt GUI, GStreamer, Kerberos, OpenSSL 1.1, ... from its CentOS 8
+# build machine), and every library left there is one the .deb's Depends
+# scan (linux-deb-depends.sh) reads - its OpenSSL 1.1 made vrecord-qt6 1.2.0
+# depend on libssl1.1, which no current Ubuntu / Debian / Mint has. Outside
+# the block above so a cached OUT_DIR is trimmed too.
+MKVLIB="$OUT/opt/mkvtoolnix/lib"
+MKVKEEP="$(
+    for t in "${MKVTOOLS[@]}" ; do
+        ldd "$OUT/opt/mkvtoolnix/bin/$t" | awk '$2 == "=>" { print $3 }'
+    done | while read -r L ; do
+        [[ "$(readlink -f "$L")" == "$(readlink -f "$MKVLIB")"/* ]] || continue
+        basename "$L" ; basename "$(readlink -f "$L")"
+    done | sort -u
+)"
+[[ -n "$MKVKEEP" ]] || { echo "ERROR: mkvtoolnix: ldd found none of its libraries" >&2 ; exit 1 ; }
+find "$MKVLIB" -mindepth 1 -maxdepth 1 -printf '%f\n' | while read -r L ; do
+    grep -qxF "$L" <<< "$MKVKEEP" || rm -rf "${MKVLIB:?}/$L"
+done
 for t in "${MKVTOOLS[@]}" ; do
     printf '#!/bin/sh\n# MKVToolNix 103.0 with the libraries it ships (../opt/mkvtoolnix)\nexec "$(dirname "$(readlink -f "$0")")/../opt/mkvtoolnix/bin/%s" "$@"\n' "$t" > "$OUT/bin/$t"
     chmod 755 "$OUT/bin/$t"
@@ -434,6 +453,12 @@ for f in "$OUT"/bin/* ; do
         if ldd "$f" 2>&1 | grep -q -e linuxbrew -e 'not found' ; then
             fail "$(basename "$f"): $(ldd "$f" | grep -e linuxbrew -e 'not found' | head -3 | tr '\n' ' ')"
         fi
+    fi
+done
+for t in "${MKVTOOLS[@]}" ; do
+    f="$OUT/opt/mkvtoolnix/bin/$t"
+    if ldd "$f" 2>&1 | grep -q 'not found' ; then
+        fail "$t: $(ldd "$f" | grep 'not found' | head -3 | tr '\n' ' ')"
     fi
 done
 DEVICES="$("$OUT/bin/ffmpeg-ma" -hide_banner -devices 2>&1)"
