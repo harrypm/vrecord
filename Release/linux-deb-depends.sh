@@ -36,16 +36,18 @@ DEPS="$(
     sed 's/^libjack-jackd2-0$/libjack-jackd2-0 | libjack0/' |
     paste -sd, - | sed 's/,/, /g'
 )"
-# every package must come from an apt archive, not only the local dpkg status
+# every package must come from an apt archive, not only the local dpkg
+# status: madison lists archive versions only (nothing for a package that is
+# merely installed). /usr/bin and no awk: CI puts brew's tools first on PATH.
 BAD=""
 for P in $(sed 's/ | [^,]*//g; s/,/ /g' <<< "$DEPS"); do
-    apt-cache policy "$P" 2> /dev/null |
-        awk '/^ +[0-9]+ [a-z]+:/ { ok = 1 } END { exit !ok }' ||
-        BAD="$BAD $P"
+    [ -n "$(/usr/bin/apt-cache madison "$P" 2> /dev/null)" ] || BAD="$BAD $P"
 done
 if [ -n "$BAD" ]; then
     echo "ERROR: no apt archive offers:$BAD (installed on this machine only?)" >&2
     echo "       the bundled files that load them: run ldd on $ROOT" >&2
+    set -- $BAD
+    /usr/bin/apt-cache policy "$1" >&2 || true
     exit 1
 fi
 GLIBC="$(getconf GNU_LIBC_VERSION | awk '{ print $2 }')"
