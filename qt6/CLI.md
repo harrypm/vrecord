@@ -121,6 +121,20 @@ A real capture from the DeckLink card, with the user's settings:
 VrecordQt6 --cli --set ID=tape042 record 3600
 ```
 
+A capture that stops with MISRC GUI's level autostop (tape end) on the same computer, and on nothing else MISRC GUI does; the recording time is only a ceiling:
+
+```
+VrecordQt6 --cli --set ID=tape042 --set MISRC_STOP_LINK_CHOICE=true \
+  --set MISRC_STOP_ON_LEVEL=true --set MISRC_STOP_ON_DROPOUT=false --set MISRC_STOP_ON_TIMER=false \
+  --set MISRC_STOP_ON_MANUAL=false --set MISRC_STOP_ON_OTHER=false record 14400
+```
+
+The step then reports the duration check as failed (the recording ended before its time); the activity log (`--verbose`) shows `MISRC GUI link: misrc-gui stopped (level) - stopping the recording`.
+
+## MISRC GUI stop link
+
+Config > MISRC GUI (settings `MISRC_STOP_LINK_CHOICE` and `MISRC_STOP_ON_LEVEL` / `_DROPOUT` / `_TIMER` / `_MANUAL` / `_OTHER`) links vrecord with MISRC GUI on the same computer (TCP 127.0.0.1:28092; Windows, macOS and Linux). MISRC GUI sends every recording stop with its reason, and vrecord stops its own recording for the reasons ticked. vrecord sends its stops the same way (`manual`, `timer`, `error`, `external`, `exit`); MISRC GUI follows them when Follow external stop is on in its Record Control window. `MISRC_STOP_CALLOUT_PORT` (environment) changes the port, `0` turns the link off. The protocol: MISRC GUI's `docs/STOP_CALLOUT.md`.
+
 ## Plans
 
 A plan is JSON. Each step is a command line, written as a string, an array, or `{"cmd": ..., "args": [...]}`:

@@ -105,6 +105,12 @@ private slots:
     void updateDerivedState();
 
 private:
+    // MISRC GUI stop link
+    void applyMisrcLink();
+    void onMisrcStop(const QString& app, const QString& reason);
+    bool followsMisrcReason(const QString& reason) const;
+    QString recordFinishReason(int exitCode) const;
+    void announceRecordStop(const QString& reason, int flushMs = 0);
     // command line: one entry per setting the GUI has (key -> its control)
     struct CliSetting {
         QString key;
@@ -328,6 +334,16 @@ private:
     bool m_inputSignalMissing = false;   // the DeckLink preview's card reports no source
     QComboBox* m_captureChannelsCombo = nullptr;
     QCheckBox* m_ffplayMonitorCheck = nullptr;
+    // MISRC GUI stop link (Config > MISRC GUI; MisrcStopLink.h): link on/off,
+    // which of MISRC GUI's stop triggers end vrecord's recording (keys
+    // level / dropout / timer / manual / other), and the link's state
+    class MisrcStopLink* m_misrcLink = nullptr;
+    QCheckBox* m_misrcLinkCheck = nullptr;
+    QMap<QString, QCheckBox*> m_misrcStopChecks;
+    QLabel* m_misrcLinkStatus = nullptr;
+    QString m_recordStopReason;        // why the running record session is being stopped
+    qint64 m_recordStartedMs = 0;      // QDateTime ms when the record session started
+    bool m_recordStopAnnounced = false;
     QComboBox* m_ffplayAspectCombo = nullptr;
     class LevelMeter* m_outputMeter = nullptr;
     QComboBox* m_monitorPairCombo = nullptr;

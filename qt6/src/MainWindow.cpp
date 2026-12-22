@@ -17,6 +17,10 @@
 #include "VrecordOptions.h"
 #include "Wss.h"
 #include "DeckControl.h"
+#include "MisrcStopLink.h"
+#include <QDateTime>
+#include <QTcpServer>
+#include <QTcpSocket>
 
 #include <QAbstractItemView>
 #include <cmath>
@@ -316,8 +320,15 @@ MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
     , m_config(VrecordConfig::load(QStringLiteral("vrecord"), s_configPathOverride))
     , m_backend(packageRoot, this) {
     m_backend.setManagedOutputs(true);
+    m_misrcLink = new MisrcStopLink(this);
     selfTestTrace(QStringLiteral("ctor: buildUi"));
     buildUi();
+    connect(m_misrcLink, &MisrcStopLink::stateChanged, this, [this] {
+        if (m_misrcLinkStatus) {
+            m_misrcLinkStatus->setText(m_misrcLink->statusText());
+        }
+    });
+    connect(m_misrcLink, &MisrcStopLink::stopReceived, this, &MainWindow::onMisrcStop);
     selfTestTrace(QStringLiteral("ctor: populateFromConfig"));
     populateFromConfig();
     applySelectedTheme();
@@ -426,6 +437,11 @@ MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
                                         : QStringLiteral("%1 running in the player window").arg(mode));
         }
         m_recordButton->setText(mode == QStringLiteral("record") ? QStringLiteral("Stop Recording") : QStringLiteral("Stop %1").arg(mode));
+        if (mode == QStringLiteral("record")) {
+            m_recordStartedMs = QDateTime::currentMSecsSinceEpoch();
+            m_recordStopReason.clear();
+            m_recordStopAnnounced = false;
+        }
         // the session took the card (releaseDeckLink stopped the generator and
         // any playout): reflect that instead of leaving a stale tick behind
         if (m_testSignalOutputCheck->isChecked()) {
@@ -446,6 +462,9 @@ MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
         m_recordButton->setText(QStringLiteral("Record"));
         updateStandardState();
         appendActivity(QStringLiteral("backend: %1 finished (exit %2)").arg(mode).arg(exitCode));
+        if (mode == QStringLiteral("record")) {
+            announceRecordStop(recordFinishReason(exitCode));
+        }
         if (exitCode != 0) {
             showError(QStringLiteral("The %1 session ended with exit code %2.\n\n%3\n\nFull log: %4")
                           .arg(mode).arg(exitCode).arg(message, QDir::toNativeSeparators(m_backend.shellLogPath())));
@@ -1466,6 +1485,24 @@ void MainWindow::buildUi() {
     m_mediaIdTypeEdit = makeLineEdit();
     m_webVttExtraEdit = makeLineEdit();
     m_colorSafeCheck = makeCheckBox(QStringLiteral("Enable color free alerts"));
+    m_misrcLinkCheck = makeCheckBox(QStringLiteral("Link with MISRC GUI (stop link on this computer)"));
+    m_misrcLinkCheck->setToolTip(QStringLiteral("Connect to MISRC GUI on this computer (127.0.0.1): its recording stops can stop vrecord's, "
+                                                "and vrecord's stops are sent to MISRC GUI (it follows them with Follow external stop on)"));
+    {
+        const QList<QPair<QString, QString>> reasons{
+            {QStringLiteral("level"), QStringLiteral("Level autostop (tape end)")},
+            {QStringLiteral("dropout"), QStringLiteral("Dropout stop (frame errors, missed frames)")},
+            {QStringLiteral("timer"), QStringLiteral("Record time limit")},
+            {QStringLiteral("manual"), QStringLiteral("Stop button")},
+            {QStringLiteral("other"), QStringLiteral("Other stops (remote, device, disk, error, MISRC GUI closed)")}};
+        for (const auto& r : reasons) {
+            QCheckBox* check = makeCheckBox(r.second);
+            check->setToolTip(QStringLiteral("Stop vrecord's recording when MISRC GUI's recording stops this way (reason \"%1\")").arg(r.first));
+            m_misrcStopChecks.insert(r.first, check);
+        }
+    }
+    m_misrcLinkStatus = new QLabel(QStringLiteral("Off"), this);
+    m_misrcLinkStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_themeCombo = makeCombo(VrecordOptions::themes());
     m_invertPhase2Check = makeCheckBox(QStringLiteral("Invert channel 2"));
     m_invertPhase4Check = makeCheckBox(QStringLiteral("Invert channel 4"));
@@ -1508,6 +1545,24 @@ void MainWindow::buildUi() {
     colorLayout->addWidget(m_colorSafeCheck);
     colorLayout->addStretch();
     prefTabs->addTab(colorPage, QStringLiteral("Color Options"));
+    auto* misrcPage = new QWidget(prefTabs);
+    auto* misrcLayout = new QVBoxLayout(misrcPage);
+    misrcLayout->addWidget(m_misrcLinkCheck);
+    auto* misrcStatusRow = new QHBoxLayout();
+    misrcStatusRow->addWidget(new QLabel(QStringLiteral("Link:"), misrcPage));
+    misrcStatusRow->addWidget(m_misrcLinkStatus, 1);
+    misrcLayout->addLayout(misrcStatusRow);
+    misrcLayout->addWidget(new QLabel(QStringLiteral("Stop this recording when MISRC GUI's recording stops because of:"), misrcPage));
+    for (const QString& key : MisrcStopLink::reasonGroups()) {
+        misrcLayout->addWidget(m_misrcStopChecks.value(key));
+    }
+    auto* misrcNote = new QLabel(QStringLiteral("vrecord's own stops (Stop Recording, recording time, errors) are always sent over the link; "
+                                                "MISRC GUI follows them when Follow external stop is on in its Record Control window."),
+                                 misrcPage);
+    misrcNote->setWordWrap(true);
+    misrcLayout->addWidget(misrcNote);
+    misrcLayout->addStretch();
+    prefTabs->addTab(misrcPage, QStringLiteral("MISRC GUI"));
     auto* themePage = new QWidget(prefTabs);
     auto* themeForm = new QFormLayout(themePage);
     themeForm->addRow(QStringLiteral("Select Theme"), m_themeCombo);
@@ -2185,7 +2240,10 @@ void MainWindow::buildUi() {
     for (auto* check : {m_enableSuffixCheck, m_mp4Check, m_frameMd5Check, m_timecodeVttCheck, m_qcToolsCheck,
                         m_dvOptionSCheck, m_dvOptionDCheck, m_dvOptionTCheck, m_dvOptionTcCheck, m_ccVttCheck,
                         m_ccSrtCheck, m_capToMp4Check, m_colorSafeCheck, m_invertPhase2Check, m_invertPhase4Check,
-                        m_previewRelayCheck, m_testSignalOutputCheck, m_enforceAspectCheck}) {
+                        m_previewRelayCheck, m_testSignalOutputCheck, m_enforceAspectCheck, m_misrcLinkCheck}) {
+        connect(check, &QCheckBox::toggled, this, updateSlots);
+    }
+    for (QCheckBox* check : std::as_const(m_misrcStopChecks)) {
         connect(check, &QCheckBox::toggled, this, updateSlots);
     }
     for (auto* radio : m_inputChoiceRadios) {
@@ -2603,6 +2661,12 @@ void MainWindow::populateFromConfig() {
     setChoice(m_monitorPairCombo, m_config.value(QStringLiteral("MONITOR_PAIR_CHOICE")), QStringLiteral("1/2"));
     m_previewMeter->setMonitorPair(m_monitorPairCombo->currentIndex());
     m_ffplayMonitorCheck->setChecked(m_config.value(QStringLiteral("FFPLAY_MONITOR_CHOICE"), QStringLiteral("true")) != QStringLiteral("false"));
+    m_misrcLinkCheck->setChecked(m_config.value(QStringLiteral("MISRC_STOP_LINK_CHOICE")) == QStringLiteral("true"));
+    for (auto it = m_misrcStopChecks.constBegin(); it != m_misrcStopChecks.constEnd(); ++it) {
+        // all but "other" are on until changed
+        const QString fallback = it.key() == QLatin1String("other") ? QStringLiteral("false") : QStringLiteral("true");
+        it.value()->setChecked(m_config.value(QStringLiteral("MISRC_STOP_ON_%1").arg(it.key().toUpper()), fallback) == QStringLiteral("true"));
+    }
     setComboValue(m_ffplayAspectCombo, m_config.value(QStringLiteral("FFPLAY_VIEW_ASPECT_CHOICE"), QStringLiteral("16:9")));
     setChoice(m_ntsc43SarCombo, m_config.value(QStringLiteral("NTSC_43_SAR_CHOICE")), QStringLiteral("10/11"));
     setChoice(m_ntsc169SarCombo, m_config.value(QStringLiteral("NTSC_169_SAR_CHOICE")), QStringLiteral("40/33"));
@@ -2714,6 +2778,11 @@ void MainWindow::syncConfigFromUi() {
     m_config.setValue(QStringLiteral("DECKLINK_AUDIO_CHANNELS_CHOICE"), m_captureChannelsCombo->currentText());
     m_config.setValue(QStringLiteral("MONITOR_PAIR_CHOICE"), m_monitorPairCombo->currentText());
     m_config.setValue(QStringLiteral("FFPLAY_MONITOR_CHOICE"), m_ffplayMonitorCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
+    m_config.setValue(QStringLiteral("MISRC_STOP_LINK_CHOICE"), m_misrcLinkCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
+    for (auto it = m_misrcStopChecks.constBegin(); it != m_misrcStopChecks.constEnd(); ++it) {
+        m_config.setValue(QStringLiteral("MISRC_STOP_ON_%1").arg(it.key().toUpper()),
+                          it.value()->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
+    }
     m_config.setValue(QStringLiteral("FFPLAY_VIEW_ASPECT_CHOICE"), m_ffplayAspectCombo->currentText());
     m_config.setValue(QStringLiteral("NTSC_43_SAR_CHOICE"), m_ntsc43SarCombo->currentText());
     m_config.setValue(QStringLiteral("NTSC_169_SAR_CHOICE"), m_ntsc169SarCombo->currentText());
@@ -2938,7 +3007,11 @@ void MainWindow::rebuildConnectorCombos() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    const bool recording = m_backend.isShellRunning() && m_backend.shellMode() == QStringLiteral("record");
     if (m_backend.isShellRunning() && s_cliMode) {
+        if (recording && m_recordStopReason.isEmpty()) {
+            m_recordStopReason = QStringLiteral("exit");
+        }
         m_backend.stopShell();
     } else if (m_backend.isShellRunning()) {
         // the session is a child of this window: closing it would cut the
@@ -2949,7 +3022,14 @@ void MainWindow::closeEvent(QCloseEvent* event) {
             event->ignore();
             return;
         }
+        if (recording && m_recordStopReason.isEmpty()) {
+            m_recordStopReason = QStringLiteral("exit");
+        }
         m_backend.stopShell();
+    }
+    // the window is going: tell MISRC GUI now, while the link is still up
+    if (recording) {
+        announceRecordStop(m_recordStopReason.isEmpty() ? QStringLiteral("exit") : m_recordStopReason, 500);
     }
     // persist the current selections (recording/auxiliary directories, playout
     // file, connector choices) so they are waiting at the next launch
@@ -3552,6 +3632,9 @@ void MainWindow::applyCodecConstraints() {
 void MainWindow::startRecord() {
     if (!BackendController::testMode() && m_backend.isShellRunning()) {
         // the button doubles as Stop while a session runs
+        if (m_backend.shellMode() == QStringLiteral("record") && m_recordStopReason.isEmpty()) {
+            m_recordStopReason = QStringLiteral("manual");
+        }
         m_backend.stopShell();
         return;
     }
@@ -5010,6 +5093,70 @@ QStringList MainWindow::runSelfTest() {
                   .arg(dirOk).arg(dirFromFileOk).arg(logDirOk).arg(playOk).arg(viewOk).arg(folderRefused).arg(windowOk));
     }
 
+    // MISRC GUI stop link: against a stand-in hub on a free loopback port,
+    // the link says hello, reports MISRC GUI's stop with its reason, follows
+    // only the reasons ticked, and sends vrecord's own stop in the protocol
+    {
+        QTcpServer hub;
+        const bool listening = hub.listen(QHostAddress::LocalHost, 0);
+        MisrcStopLink link;
+        link.setPort(hub.serverPort());
+        QString gotApp, gotReason;
+        connect(&link, &MisrcStopLink::stopReceived, &link, [&](const QString& a, const QString& r) {
+            gotApp = a;
+            gotReason = r;
+        });
+        link.setEnabled(true);
+        QTcpSocket* peer = nullptr;
+        cliWait(5, [&] {
+            if (!peer && hub.hasPendingConnections()) {
+                peer = hub.nextPendingConnection();
+            }
+            return peer != nullptr;
+        });
+        QByteArray fromLink;
+        if (peer) {
+            peer->write("hello app=misrc-gui proto=1\n");
+            peer->flush();
+            cliWait(5, [&] {
+                fromLink += peer->readAll();
+                return link.isLinked() && fromLink.contains('\n');
+            });
+            peer->write("stop app=misrc-gui reason=level\r\n");
+            peer->flush();
+            cliWait(5, [&] { return !gotReason.isEmpty(); });
+            link.announceStop(QStringLiteral("external"));
+            cliWait(5, [&] {
+                fromLink += peer->readAll();
+                return fromLink.contains("reason=external\n");
+            });
+        }
+        check(QStringLiteral("MISRC GUI stop link: hello, a stop with its reason, vrecord's stop sent"),
+              listening && peer && link.isLinked() && link.peerName() == QStringLiteral("misrc-gui")
+                  && fromLink.startsWith("hello app=vrecord-qt6 proto=1\n") && gotApp == QStringLiteral("misrc-gui")
+                  && gotReason == QStringLiteral("level") && fromLink.contains("stop app=vrecord-qt6 reason=external\n"),
+              QStringLiteral("linked=%1 peer=%2 got=%3/%4 sent=%5")
+                  .arg(link.isLinked()).arg(link.peerName(), gotApp, gotReason, QString::fromUtf8(fromLink).trimmed()));
+        // the reasons vrecord follows come from the check boxes
+        const bool wasLinked = m_misrcLinkCheck->isChecked();
+        m_misrcLinkCheck->setChecked(true);
+        m_misrcStopChecks.value(QStringLiteral("level"))->setChecked(true);
+        m_misrcStopChecks.value(QStringLiteral("manual"))->setChecked(false);
+        m_misrcStopChecks.value(QStringLiteral("other"))->setChecked(false);
+        const bool followLevel = followsMisrcReason(QStringLiteral("level"));
+        const bool followManual = followsMisrcReason(QStringLiteral("manual"));
+        const bool followExit = followsMisrcReason(QStringLiteral("exit"));   // grouped as other
+        m_misrcStopChecks.value(QStringLiteral("other"))->setChecked(true);
+        const bool followExitOther = followsMisrcReason(QStringLiteral("exit"));
+        m_misrcLinkCheck->setChecked(false);
+        const bool followUnlinked = followsMisrcReason(QStringLiteral("level"));
+        m_misrcLinkCheck->setChecked(wasLinked);
+        check(QStringLiteral("MISRC GUI stop link: only the ticked reasons stop the recording"),
+              followLevel && !followManual && !followExit && followExitOther && !followUnlinked,
+              QStringLiteral("level=%1 manual=%2 exit=%3 exit+other=%4 unlinked=%5")
+                  .arg(followLevel).arg(followManual).arg(followExit).arg(followExitOther).arg(followUnlinked));
+    }
+
     updateDerivedState();
     check(QStringLiteral("Summary and validation panels populate"),
           !m_summaryText->toPlainText().isEmpty() && !m_validationText->toPlainText().isEmpty());
@@ -5124,6 +5271,7 @@ void MainWindow::updateDerivedState() {
     if (m_populating) {
         return;
     }
+    applyMisrcLink();
     applyCodecConstraints();
     autoAspectForStandard();
     syncConfigFromUi();
@@ -5191,4 +5339,71 @@ void MainWindow::showError(const QString& message) {
         return;
     }
     QMessageBox::warning(this, QStringLiteral("Vrecord"), message);
+}
+
+// ---------------------------------------------------------------- MISRC GUI stop link
+
+void MainWindow::applyMisrcLink() {
+    if (!m_misrcLink || !m_misrcLinkCheck) {
+        return;
+    }
+    m_misrcLink->setEnabled(m_misrcLinkCheck->isChecked());
+    if (m_misrcLinkStatus) {
+        m_misrcLinkStatus->setText(m_misrcLink->statusText());
+    }
+}
+
+bool MainWindow::followsMisrcReason(const QString& reason) const {
+    if (!m_misrcLinkCheck || !m_misrcLinkCheck->isChecked()) {
+        return false;
+    }
+    const QCheckBox* check = m_misrcStopChecks.value(MisrcStopLink::reasonGroup(reason));
+    return check && check->isChecked();
+}
+
+void MainWindow::onMisrcStop(const QString& app, const QString& reason) {
+    const bool recording = m_backend.isShellRunning() && m_backend.shellMode() == QStringLiteral("record");
+    if (!recording) {
+        appendActivity(QStringLiteral("MISRC GUI link: %1 stopped (%2) - vrecord is not recording").arg(app, reason));
+        return;
+    }
+    if (!followsMisrcReason(reason)) {
+        appendActivity(QStringLiteral("MISRC GUI link: %1 stopped (%2) - not followed (Config > MISRC GUI)").arg(app, reason));
+        return;
+    }
+    appendActivity(QStringLiteral("MISRC GUI link: %1 stopped (%2) - stopping the recording").arg(app, reason));
+    statusBar()->showMessage(QStringLiteral("Recording stopped with %1 (%2)").arg(app, reason), 8000);
+    if (m_recordStopReason.isEmpty()) {
+        m_recordStopReason = QStringLiteral("external");
+    }
+    m_backend.stopShell();
+}
+
+QString MainWindow::recordFinishReason(int exitCode) const {
+    if (!m_recordStopReason.isEmpty()) {
+        return m_recordStopReason;
+    }
+    if (exitCode != 0) {
+        return QStringLiteral("error");
+    }
+    // ended by itself: the recording time ran out, or the player window was
+    // closed (the command line has no player window: it ends on its time,
+    // and the test signal records faster than real time)
+    const qint64 limit = static_cast<qint64>(m_durationHoursEdit->text().toDouble() * 3600 + m_durationMinutesEdit->text().toDouble() * 60
+                                             + m_durationSecondsEdit->text().toDouble());
+    const qint64 elapsed = (QDateTime::currentMSecsSinceEpoch() - m_recordStartedMs) / 1000;
+    if (limit > 0 && (elapsed + 2 >= limit || s_cliMode)) {
+        return QStringLiteral("timer");
+    }
+    return QStringLiteral("manual");
+}
+
+void MainWindow::announceRecordStop(const QString& reason, int flushMs) {
+    if (m_recordStopAnnounced) {
+        return;
+    }
+    m_recordStopAnnounced = true;
+    if (m_misrcLink && m_misrcLink->announceStop(reason, flushMs)) {
+        appendActivity(QStringLiteral("MISRC GUI link: sent stop (%1)").arg(reason));
+    }
 }

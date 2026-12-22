@@ -103,6 +103,7 @@ add_executable(VrecordQt6 WIN32 MACOSX_BUNDLE
   src/ComponentStatus.cpp
   src/DeckControl.cpp
   src/UpdateManager.cpp
+  src/MisrcStopLink.cpp
   # scopes under the preview (ported from tbc-tools tbc-analyse, GPL-3.0-or-later)
   src/scopes/ScopeTypes.cpp
   src/scopes/WaveformScope.cpp
