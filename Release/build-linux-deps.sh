@@ -498,7 +498,7 @@ for t in "${MKVTOOLS[@]}" ; do
 done
 {
     echo "vrecord Linux tools, $(uname -m), built $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(. /etc/os-release && echo "$PRETTY_NAME") (glibc $(ldd --version | head -1 | awk '{print $NF}'))"
-    echo "FFmpeg 9.0.1 + ffmpeg-ma-patch $(cat "$ROOT/Release/vendor/ffmpeg-ma/PATCH_COMMIT") + vrecord 0100; DeckLink headers ${DLSDK_COMMIT}"
+    echo "FFmpeg 9.0.1 + ffmpeg-ma-patch $(cat "$ROOT/Release/vendor/ffmpeg-ma/PATCH_COMMIT") + vrecord 0100-0103; DeckLink headers ${DLSDK_COMMIT}"
     echo "gtkdialog 0.8.5e; cowsay 3.8.4; timecodexml 0.2; deckcontrol 0.6; dvrescue 24.07"
     echo "MediaInfo 26.05; MediaConch 25.04; xmlstarlet 1.6.1; gnuplot 6.0.3; mpv 0.42.0 + libplacebo 7.387.0; MKVToolNix 103.0"
     "$OUT/bin/ffmpeg-ma" -hide_banner -buildconf 2>&1 | grep -- --enable

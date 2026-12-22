@@ -91,12 +91,25 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/amiaopensource/homebrew-amiaos/master/gtkdialog.rb \
             | sed 's|depends_on "gtk+"$|depends_on "harrypm/vendored/gtk+"|' \
             > "$(brew --repo harrypm/vendored)/Formula/gtkdialog.rb"
-          # fail loudly if either vendored formula came up empty
+          # vendored ffmpeg-ma (GTK packages): the mediaarea formula with
+          # FFmpeg master 8538c65284 applied as an inreplace. Homebrew's
+          # vulkan-headers 1.4.370 (2026-12) no longer defines
+          # VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME, so FFmpeg 9.1's
+          # hwcontext_vulkan.c failed to compile (run 51139102570).
+          # audit_result: false keeps it a no-op once the tap's FFmpeg has
+          # the fix. The Qt6 tools get the same fix as
+          # Release/vendor/ffmpeg-ma/0103-*.patch.
+          curl -fsSL https://raw.githubusercontent.com/mediaarea/homebrew-mediaarea/HEAD/ffmpeg-ma.rb \
+            | sed 's|^  def install$|  def install\n    inreplace "libavutil/hwcontext_vulkan.c", "VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME", "\\"VK_KHR_portability_subset\\"", audit_result: false|' \
+            > "$(brew --repo harrypm/vendored)/Formula/ffmpeg-ma.rb"
+          # fail loudly if a vendored formula came up empty
           VDIR="$(brew --repo harrypm/vendored)/Formula"
           grep -q "^class " "$VDIR/gtk+.rb" || { echo "::error::vendored gtk+ formula is empty or invalid"; exit 1; }
           grep -q "^class " "$VDIR/gtkdialog.rb" || { echo "::error::vendored gtkdialog formula is empty or invalid"; exit 1; }
+          grep -q "^class " "$VDIR/ffmpeg-ma.rb" || { echo "::error::vendored ffmpeg-ma formula is empty or invalid"; exit 1; }
+          grep -q 'inreplace "libavutil/hwcontext_vulkan.c"' "$VDIR/ffmpeg-ma.rb" || { echo "::error::vendored ffmpeg-ma formula lacks the Vulkan-Headers fix"; exit 1; }
           # decklinksdk = the BMD API headers deckcontrol compiles against
-          env -u GITHUB_ACTIONS brew install ffmpeg-ma cowsay timecodexml amiaopensource/amiaos/decklinksdk harrypm/vendored/gtkdialog
+          env -u GITHUB_ACTIONS brew install harrypm/vendored/ffmpeg-ma cowsay timecodexml amiaopensource/amiaos/decklinksdk harrypm/vendored/gtkdialog
           # deckcontrol: bavc v0.6 (the same pinned tarball the Windows build
           # uses), built OUTSIDE brew - the amiaos formula's Makefile links
           # `gcc -lstdc++ ... *.o`, and with Ubuntu's --as-needed the library

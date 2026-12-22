@@ -31,11 +31,24 @@ jobs:
       run:
         shell: msys2 {0}
     env:
-      VRECORD_BUILD: /d/vrecord-build
       # the updater offers the published releases of the repository it was
       # built from (a fork updates from the fork)
       VRECORD_UPDATE_REPO: ${{ github.repository }}
     steps:
+      # the build folder: D: on GitHub's runners; elsewhere (the Forgejo
+      # windows-pc runner has no D: drive, so every run there stopped at
+      # "mkdir: cannot create directory '/d/vrecord-build'") a fresh folder
+      # in the job's temp dir, so a self-hosted runner never reuses a build
+      # left by an earlier run (the deps script skips what already exists)
+      - name: Build folder
+        shell: powershell
+        run: |
+          if (Test-Path 'D:\') { $w = 'D:\vrecord-build' } else { $w = Join-Path $env:RUNNER_TEMP 'vrecord-build' }
+          $m = '/' + $w.Substring(0,1).ToLower() + ($w.Substring(2) -replace '\\','/')
+          # no byte-order mark (Windows PowerShell's Out-File -Encoding utf8 writes one)
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "VRECORD_BUILD_WIN=$w`nVRECORD_BUILD=$m`n")
+          Write-Output "build folder: $w ($m)"
+
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout_ref || github.ref }}
@@ -68,7 +81,7 @@ jobs:
         id: deps-cache
         uses: actions/cache/restore@v5
         with:
-          path: D:\vrecord-build
+          path: ${{ env.VRECORD_BUILD_WIN }}
           key: windows-deps-${{ steps.key.outputs.week }}-${{ hashFiles('Release/ci/windows-build-deps.sh', 'Release/build-ffmpeg-windows.sh', 'Release/vendor/**', 'Release/patches/**') }}
           restore-keys: |
             windows-deps-${{ steps.key.outputs.week }}-${{ hashFiles('Release/ci/windows-build-deps.sh', 'Release/build-ffmpeg-windows.sh', 'Release/vendor/**', 'Release/patches/**') }}-
@@ -81,7 +94,7 @@ jobs:
         if: always() && steps.deps-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
-          path: D:\vrecord-build
+          path: ${{ env.VRECORD_BUILD_WIN }}
           key: windows-deps-${{ steps.key.outputs.week }}-${{ hashFiles('Release/ci/windows-build-deps.sh', 'Release/build-ffmpeg-windows.sh', 'Release/vendor/**', 'Release/patches/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Build the portable package (Qt6 frontend + backend + tools)

@@ -62,13 +62,75 @@ jobs:
             find /usr/local/bin -maxdepth 1 -type l -lname '*Library/Frameworks/Python.framework*' -print -delete || true
           fi
           brew install --overwrite bison flex texinfo libxml2 libxslt automake autoconf
-          # the Qt6 frontend (per-architecture builds; Homebrew's Qt is single-arch)
-          if [ "$ARCH" != universal ] ; then brew install --overwrite cmake ninja qtbase ; fi
+          # cmake + ninja for the Qt6 frontend: the image's own when it has
+          # them. Homebrew moved Intel macOS to Tier 3 (2026-09) and stopped
+          # building Intel bottles, so on macos-15-intel `brew install cmake`
+          # upgraded the image's cmake from source (27 min, run 51139102570)
+          if [ "$ARCH" != universal ] ; then
+            command -v cmake > /dev/null || brew install cmake
+            command -v ninja > /dev/null || brew install ninja
+          fi
+          # the Qt6 frontend's Qt: Homebrew's qtbase on arm64 (bottled);
+          # x86_64 gets Qt's own prebuilt Qt in the next steps, because
+          # qtbase 6.12.1 and its dependencies have no Intel bottle and built
+          # from source for 67 min, which pushed the job past its 120-minute
+          # limit (run 51139102570)
+          if [ "$ARCH" = arm64 ] ; then brew install --overwrite qtbase ; fi
           # vrecord's own ffmpeg-ma (Release/build-ffmpeg-macos.sh): its build
           # tools + the libraries it bundles
           if [ "$ARCH" != universal ] ; then
-            brew install pkg-config nasm meson cmake sdl2 freetype fribidi x264 openh264 opus dylibbundler
+            # (no cmake here: ensured above, and naming it upgrades it from source on Intel)
+            brew install pkg-config nasm meson sdl2 freetype fribidi x264 openh264 opus dylibbundler
           fi
+
+      # Qt 6.12.1 for the x86_64 frontend from Qt's own binaries (aqtinstall),
+      # the version Homebrew's qtbase had reached. Qt ships them universal;
+      # they are thinned to x86_64 so the package stays the size it was with
+      # Homebrew's single-arch Qt (build-mac-app.sh re-signs the bundle ad hoc
+      # after macdeployqt). In the job's temp dir: a self-hosted Mac is
+      # someone's machine, so nothing goes into its home folder.
+      # Only the qtbase archive (192 MB: Core, Gui, Widgets, Network,
+      # macdeployqt), as Homebrew's qtbase was.
+      - name: Restore Qt (x86_64)
+        if: matrix.arch == 'x86_64'
+        id: qtcache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: qt-6.12.1-mac-clang_64-qtbase-thin-x86_64-aqt3.1-${{ matrix.runner }}
+
+      - name: Install Qt (x86_64)
+        if: matrix.arch == 'x86_64'
+        run: |
+          QT="$RUNNER_TEMP/Qt/6.12.1/macos"
+          if [ ! -x "$QT/bin/qmake" ] ; then
+            VENV="$RUNNER_TEMP/aqt-venv"
+            python3 -m venv "$VENV"
+            "$VENV/bin/python" -m pip install --quiet "aqtinstall==3.1.*"
+            "$VENV/bin/python" -m aqt install-qt mac desktop 6.12.1 clang_64 --archives qtbase --outputdir "$RUNNER_TEMP/Qt"
+            # thin every universal Mach-O to x86_64 (cat keeps each file's mode)
+            find "$QT/lib" "$QT/plugins" "$QT/bin" "$QT/libexec" -type f 2> /dev/null | while IFS= read -r f ; do
+              A="$(lipo -archs "$f" 2> /dev/null)" || continue
+              case " $A " in
+                *" x86_64 "*) [ "$A" = x86_64 ] || { lipo -thin x86_64 "$f" -o "$f.thin" && cat "$f.thin" > "$f" && rm -f "$f.thin" ; } ;;
+              esac
+            done
+          fi
+          test -x "$QT/bin/qmake" || { echo "::error::Qt 6.12.1 is not installed in $QT"; exit 1; }
+          "$QT/bin/qmake" -query QT_VERSION
+          A="$(lipo -archs "$QT/lib/QtCore.framework/QtCore")"
+          [ "$A" = x86_64 ] || { echo "::error::QtCore is '$A', not thinned to x86_64"; exit 1; }
+          test -x "$QT/bin/macdeployqt" || { echo "::error::no macdeployqt in $QT/bin"; exit 1; }
+          echo "QT_ROOT_DIR=$QT" >> "$GITHUB_ENV"
+          echo "MACDEPLOYQT=$QT/bin/macdeployqt" >> "$GITHUB_ENV"
+          echo "$QT/bin" >> "$GITHUB_PATH"
+
+      - name: Save Qt (x86_64)
+        if: matrix.arch == 'x86_64' && steps.qtcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: qt-6.12.1-mac-clang_64-qtbase-thin-x86_64-aqt3.1-${{ matrix.runner }}
 
       # ffmpeg-ma with AVFoundation (UVC devices) + DeckLink, self-contained
       # (MediaArea's static macOS build has no AVFoundation). Per architecture;
@@ -116,7 +178,7 @@ jobs:
           [ -f Release/decklink-sdk-headers/DeckLinkSDK/Mac/include/DeckLinkAPI.h ] \
             || git clone --depth 1 https://github.com/MediaArea/decklink-sdk-headers.git Release/decklink-sdk-headers
           cmake -S qt6 -B qt6/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase)" \
+            -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR:-$(brew --prefix qtbase)}" \
             -DDECKLINK_SDK="$PWD/Release/decklink-sdk-headers/DeckLinkSDK/Mac/include"
           cmake --build qt6/build
           # the GUI's own checks, offscreen, against this checkout as the package
