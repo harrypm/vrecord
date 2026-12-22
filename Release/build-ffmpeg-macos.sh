@@ -22,7 +22,7 @@
 #       bin/ffmpeg-ma bin/ffplay-ma bin/ffprobe-ma  ffmpeg-lib/*.dylib  BUILDINFO
 #
 # Build tools / libraries (CI installs them):
-#   brew install pkg-config nasm meson ninja cmake sdl2 freetype fribidi x264 openh264 opus dylibbundler
+#   brew install pkg-config nasm meson ninja cmake sdl2 sdl3 freetype fribidi x264 openh264 opus dylibbundler
 #
 # Every download is pinned by sha256; VRECORD_BUILD/downloads keeps them.
 set -euo pipefail
@@ -163,6 +163,22 @@ done
 dylibbundler -of -b -cd \
     -x "$OUT/bin/ffmpeg-ma" -x "$OUT/bin/ffplay-ma" -x "$OUT/bin/ffprobe-ma" \
     -d "$OUT/ffmpeg-lib" -p "@loader_path/../ffmpeg-lib/"
+# Homebrew's sdl2 is sdl2-compat: a libSDL2 that loads SDL3 at run time
+# (dlopen, so dylibbundler never sees it) and, when SDL3 is not there, shows a
+# modal "cannot load SDL3" dialog from a library constructor, before ffplay-ma's
+# main(). The packages up to 1.2.0 shipped it without SDL3: ffplay-ma waited on
+# that dialog on any Mac without Homebrew's sdl3 (seen as "ffplay-ma -version
+# did not exit within 30 s" on the Forgejo Mac mini, 2026-12-22). sdl2-compat
+# looks for @loader_path/libSDL3.dylib first, so SDL3 goes beside it.
+SDL2LIB="$OUT/ffmpeg-lib/libSDL2-2.0.0.dylib"
+if [[ -f "$SDL2LIB" ]] && grep -q 'libSDL3\.dylib' "$SDL2LIB" ; then
+    SDL3SRC="$BREW/opt/sdl3/lib/libSDL3.0.dylib"
+    [[ -f "$SDL3SRC" ]] || { echo "::error::libSDL2 is sdl2-compat but $SDL3SRC is missing (brew install sdl3)" ; exit 1 ; }
+    cp -fL "$SDL3SRC" "$OUT/ffmpeg-lib/libSDL3.dylib"
+    chmod u+w "$OUT/ffmpeg-lib/libSDL3.dylib"
+    install_name_tool -id "@loader_path/libSDL3.dylib" "$OUT/ffmpeg-lib/libSDL3.dylib"
+    echo "bundled SDL3 for sdl2-compat: $(basename "$(readlink "$SDL3SRC" || echo "$SDL3SRC")")"
+fi
 # relinked files lost their signatures: ad-hoc sign again (arm64 refuses unsigned code)
 for f in "$OUT"/ffmpeg-lib/*.dylib "$OUT"/bin/* ; do
     [[ -f "$f" ]] && codesign --force -s - "$f"
@@ -171,6 +187,12 @@ done
 # ---------------------------------------------------------------- checks
 step "checks"
 FAILS=0
+# sdl2-compat without SDL3 beside it: see the bundle step
+if [[ -f "$OUT/ffmpeg-lib/libSDL2-2.0.0.dylib" ]] && grep -q 'libSDL3\.dylib' "$OUT/ffmpeg-lib/libSDL2-2.0.0.dylib" \
+        && [[ ! -f "$OUT/ffmpeg-lib/libSDL3.dylib" ]] ; then
+    echo "::error::ffmpeg-lib/libSDL2-2.0.0.dylib is sdl2-compat and ffmpeg-lib/libSDL3.dylib is missing"
+    FAILS=$((FAILS + 1))
+fi
 for f in "$OUT"/bin/* "$OUT"/ffmpeg-lib/*.dylib ; do
     [[ -f "$f" ]] || continue
     if otool -L "$f" | tail -n +2 | grep -E "^[[:space:]]*(/usr/local/|/opt/homebrew/)" > /dev/null ; then

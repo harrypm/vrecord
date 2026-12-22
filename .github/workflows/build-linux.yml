@@ -109,7 +109,12 @@ jobs:
           grep -q "^class " "$VDIR/ffmpeg-ma.rb" || { echo "::error::vendored ffmpeg-ma formula is empty or invalid"; exit 1; }
           grep -q 'inreplace "libavutil/hwcontext_vulkan.c"' "$VDIR/ffmpeg-ma.rb" || { echo "::error::vendored ffmpeg-ma formula lacks the Vulkan-Headers fix"; exit 1; }
           # decklinksdk = the BMD API headers deckcontrol compiles against
-          env -u GITHUB_ACTIONS brew install harrypm/vendored/ffmpeg-ma cowsay timecodexml amiaopensource/amiaos/decklinksdk harrypm/vendored/gtkdialog
+          # one retry: Homebrew fetches many bottles at once, and a burst of DNS
+          # failures ("Could not resolve host: ghcr.io", Forgejo runs #1 and #2
+          # on vrecord-ci, 2026-12-22) fails the install; what was fetched stays
+          BREW_PKGS="harrypm/vendored/ffmpeg-ma cowsay timecodexml amiaopensource/amiaos/decklinksdk harrypm/vendored/gtkdialog"
+          env -u GITHUB_ACTIONS brew install $BREW_PKGS \
+            || { echo "brew install failed; retrying once in 30 s" ; sleep 30 ; env -u GITHUB_ACTIONS brew install $BREW_PKGS ; }
           # deckcontrol: bavc v0.6 (the same pinned tarball the Windows build
           # uses), built OUTSIDE brew - the amiaos formula's Makefile links
           # `gcc -lstdc++ ... *.o`, and with Ubuntu's --as-needed the library

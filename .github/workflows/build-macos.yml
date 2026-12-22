@@ -80,7 +80,7 @@ jobs:
           # tools + the libraries it bundles
           if [ "$ARCH" != universal ] ; then
             # (no cmake here: ensured above, and naming it upgrades it from source on Intel)
-            brew install pkg-config nasm meson sdl2 freetype fribidi x264 openh264 opus dylibbundler
+            brew install pkg-config nasm meson sdl2 sdl3 freetype fribidi x264 openh264 opus dylibbundler
           fi
 
       # Qt 6.12.1 for the x86_64 frontend from Qt's own binaries (aqtinstall),
