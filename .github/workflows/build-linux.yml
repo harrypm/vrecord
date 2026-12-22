@@ -62,7 +62,7 @@ jobs:
           #    restrictions. Harmless; brew install runs without
           #    GITHUB_ACTIONS so brew logs it as a plain line instead of
           #    raising a workflow warning annotation.
-          /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+          /bin/bash -c "$(curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
           echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
           eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           brew tap amiaopensource/amiaos
@@ -82,13 +82,13 @@ jobs:
           # the homebrew-core GitHub repo: API-mode brew has no local core
           # tap checkout, and brew cat comes up empty for API-loaded
           # deprecated formulae)
-          curl -fsSL https://raw.githubusercontent.com/Homebrew/homebrew-core/HEAD/Formula/g/gtk+.rb \
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors https://raw.githubusercontent.com/Homebrew/homebrew-core/HEAD/Formula/g/gtk+.rb \
             | sed '/deprecate!/d; /disable!/d' \
             > "$(brew --repo harrypm/vendored)/Formula/gtk+.rb"
           # vendored gtkdialog: the amiaos 0.8.5e formula (same tarball,
           # same DATA patch) with the runtime dependency repointed at the
           # vendored gtk+
-          curl -fsSL https://raw.githubusercontent.com/amiaopensource/homebrew-amiaos/master/gtkdialog.rb \
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors https://raw.githubusercontent.com/amiaopensource/homebrew-amiaos/master/gtkdialog.rb \
             | sed 's|depends_on "gtk+"$|depends_on "harrypm/vendored/gtk+"|' \
             > "$(brew --repo harrypm/vendored)/Formula/gtkdialog.rb"
           # vendored ffmpeg-ma (GTK packages): the mediaarea formula with
@@ -99,7 +99,7 @@ jobs:
           # audit_result: false keeps it a no-op once the tap's FFmpeg has
           # the fix. The Qt6 tools get the same fix as
           # Release/vendor/ffmpeg-ma/0103-*.patch.
-          curl -fsSL https://raw.githubusercontent.com/mediaarea/homebrew-mediaarea/HEAD/ffmpeg-ma.rb \
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors https://raw.githubusercontent.com/mediaarea/homebrew-mediaarea/HEAD/ffmpeg-ma.rb \
             | sed 's|^  def install$|  def install\n    inreplace "libavutil/hwcontext_vulkan.c", "VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME", "\\"VK_KHR_portability_subset\\"", audit_result: false|' \
             > "$(brew --repo harrypm/vendored)/Formula/ffmpeg-ma.rb"
           # fail loudly if a vendored formula came up empty
@@ -120,7 +120,7 @@ jobs:
           # `gcc -lstdc++ ... *.o`, and with Ubuntu's --as-needed the library
           # before the objects is dropped (undefined operator delete / typeinfo
           # vtables, 2026-11-11). g++ with the libraries last links correctly.
-          curl -fsSL -o deckcontrol-0.6.tar.gz https://github.com/bavc/deckcontrol/archive/refs/tags/v0.6.tar.gz
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o deckcontrol-0.6.tar.gz https://github.com/bavc/deckcontrol/archive/refs/tags/v0.6.tar.gz
           echo "e4a184ff6ec64aef8cccd15712797e7507d2de1ce873396703d575047ae1463e  deckcontrol-0.6.tar.gz" | sha256sum -c -
           tar -xzf deckcontrol-0.6.tar.gz
           BMSDK="$(brew --prefix decklinksdk)/include"
@@ -135,7 +135,7 @@ jobs:
           # CLI_Compile.sh builds static ZenLib + MediaInfoLib, then dvrescue
           # in dvrescue/Project/GNU/CLI. It exits 0 even when a stage fails,
           # so the binary is checked explicitly.
-          curl -fsSL -o dvrescue-src.tar.xz https://mediaarea.net/download/binary/dvrescue/24.07/dvrescue_CLI_24.07_GNU_FromSource.tar.xz
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o dvrescue-src.tar.xz https://mediaarea.net/download/binary/dvrescue/24.07/dvrescue_CLI_24.07_GNU_FromSource.tar.xz
           echo "c3ff012d0cf6c0bd5c82771f4cb19d2b57a97dfc71e7cef30d04fc65ec071038  dvrescue-src.tar.xz" | sha256sum -c -
           tar -xJf dvrescue-src.tar.xz
           (cd dvrescue_CLI_GNU_FromSource && ./CLI_Compile.sh)

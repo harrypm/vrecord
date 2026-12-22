@@ -38,7 +38,7 @@ BREW="$(brew --prefix)"
 fetch() {   # fetch <url> <file> <sha256>
     local url="$1" file="$DL/$2" sum="$3"
     if [[ ! -f "$file" ]] || ! echo "$sum  $file" | shasum -a 256 -c --status ; then
-        curl -fL --retry 3 --retry-delay 5 "$url" -o "$file.part"
+        curl -fL --retry 5 --retry-delay 10 --retry-all-errors "$url" -o "$file.part"
         mv -f "$file.part" "$file"
     fi
     if ! echo "$sum  $file" | shasum -a 256 -c --status ; then

@@ -20,10 +20,10 @@ fetch() {   # fetch <url> <file> <sha256> [mirror url]
     local url="$1" file="$DL/$2" sum="$3" mirror="${4:-}"
     if [[ ! -f "$file" ]] || ! echo "$sum  $file" | sha256sum -c --status ; then
         echo "::group::download $2"
-        if ! curl -fL --retry 3 --retry-delay 5 "$url" -o "$file.part" ; then
+        if ! curl -fL --retry 5 --retry-delay 10 --retry-all-errors "$url" -o "$file.part" ; then
             [[ -n "$mirror" ]] || exit 1
             echo "primary download failed; trying the mirror $mirror"
-            curl -fL --retry 3 --retry-delay 5 "$mirror" -o "$file.part"
+            curl -fL --retry 5 --retry-delay 10 --retry-all-errors "$mirror" -o "$file.part"
         fi
         mv -f "$file.part" "$file"
         echo "::endgroup::"
