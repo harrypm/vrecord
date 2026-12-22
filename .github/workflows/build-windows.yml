@@ -35,15 +35,17 @@ jobs:
       # built from (a fork updates from the fork)
       VRECORD_UPDATE_REPO: ${{ github.repository }}
     steps:
-      # the build folder: D: on GitHub's runners; elsewhere (the Forgejo
-      # windows-pc runner has no D: drive, so every run there stopped at
+      # the build folder: D: on GitHub's runners; elsewhere (on the Forgejo
+      # windows-pc runner MSYS2 cannot use D:, so every run there stopped at
       # "mkdir: cannot create directory '/d/vrecord-build'") a fresh folder
       # in the job's temp dir, so a self-hosted runner never reuses a build
       # left by an earlier run (the deps script skips what already exists)
       - name: Build folder
         shell: powershell
         run: |
-          if (Test-Path 'D:\') { $w = 'D:\vrecord-build' } else { $w = Join-Path $env:RUNNER_TEMP 'vrecord-build' }
+          # windows-pc reports a D: drive (Test-Path is true) that MSYS2 cannot write to, so D: is used
+          # only where the runner itself works on D: (GitHub's runners: RUNNER_TEMP is D:\a\_temp)
+          if ($env:RUNNER_TEMP -like 'D:\a\*') { $w = 'D:\vrecord-build' } else { $w = Join-Path $env:RUNNER_TEMP 'vrecord-build' }
           $m = '/' + $w.Substring(0,1).ToLower() + ($w.Substring(2) -replace '\\','/')
           # no byte-order mark (Windows PowerShell's Out-File -Encoding utf8 writes one)
           [IO.File]::AppendAllText($env:GITHUB_ENV, "VRECORD_BUILD_WIN=$w`nVRECORD_BUILD=$m`n")
