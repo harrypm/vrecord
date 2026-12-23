@@ -1095,6 +1095,89 @@ _uvc_review_options(){
     MIDDLEOPTIONS_PRES+=(-ar 48k)
 }
 
+# AJA card (DEVICE_INPUT_CHOICE=4). vrecord-aja (AJA's open NTV2 SDK,
+# libajantv2) opens the card and writes one live Matroska stream: the picture
+# as the card captures it (10-bit v210 or 8-bit UYVY, as the bit depth asks),
+# the card's audio (48 kHz; 2, 8 or 16 channels, 24 bits in a 32-bit word)
+# and the start timecode. The record command runs behind it in a pipe
+# (_aja_feed): ffmpeg reads -f matroska -i pipe:0, and the capture ends with
+# it. The card, its video input and its audio source are the AJA tab's
+# (AJA_DEVICE_CHOICE: a serial number, a card index or "sim", the simulated
+# card the tests use); the standard, bit depth, audio mapping and capture
+# channels, aspect, codec and container are the Decklink tab's.
+_aja_review_options(){
+    AJA_BIN="$(command -v vrecord-aja 2>/dev/null)"
+    if [[ -z "${AJA_BIN}" && -x "${SCRIPTDIR}/vrecord-aja" ]] ; then
+        AJA_BIN="${SCRIPTDIR}/vrecord-aja"
+    fi
+    if [[ "${SIGNAL_INPUT}" != 'true' && -z "${ALT_INPUT}" ]] ; then
+        if [[ -z "${AJA_BIN}" ]] ; then
+            _report -w "Error: AJA capture needs vrecord-aja, which was not found among Vrecord's tools or on the PATH."
+            exit 2
+        fi
+        if [[ -z "${AJA_DEVICE_CHOICE}" ]] ; then
+            _report -w "Error: No AJA card is selected (AJA_DEVICE_CHOICE). Please choose one in the Qt6 GUI's AJA tab or set it in the configuration file at ${CONFIG_FILE}."
+            exit 2
+        fi
+    fi
+    _review_option -n -d "SDI 1" "AJA_VIDEO_INPUT_CHOICE" "${AJA_VIDEO_INPUT_OPTIONS[@]}"
+    _review_option -n -d "Auto" "AJA_AUDIO_INPUT_CHOICE" "${AJA_AUDIO_INPUT_OPTIONS[@]}"
+    _review_option -n -d "7.5 IRE (US)" "AJA_NTSC_SETUP_CHOICE" "${AJA_NTSC_SETUP_OPTIONS[@]}"
+    _review_option -n -d "SMPTE" "AJA_COMPONENT_LEVELS_CHOICE" "${AJA_COMPONENT_LEVELS_OPTIONS[@]}"
+    _review_option "VIDEO_BIT_DEPTH_CHOICE" "${VIDEO_BITDEPTH_OPTIONS[@]}"
+    ASPLIT_N=$((1 + ($([[ "${MP4_CHOICE}" = "true" ]] && echo 1 || echo 0)) + ($([[ "${QCTOOLSXML_V2_CHOICE}" = "true" ]] && echo 1 || echo 0))))
+    _review_option "AUDIO_MAPPING_CHOICE" "${CHANNEL_MAPPING_OPTIONS[@]}"
+    _review_option "STANDARD_CHOICE" "${STANDARD_OPTIONS[@]}"
+    case "${STANDARD}" in
+        4k*|4d*)
+            _report -w "Error: UHD / 4K capture from AJA cards is not supported yet (the standard is ${STANDARD_CHOICE}). Please choose an SD, HD or 2K standard on the Decklink tab."
+            exit 2
+            ;;
+    esac
+    _set_some_params
+    RECORDINGFILTER+=",setparams=range=${SET_RANGE}:color_primaries=${SET_COLOR_PRIMARIES}:color_trc=${SET_COLOR_TRC}:colorspace=${SET_COLORSPACE}:field_mode=${SET_FIELD_MODE}"
+    _review_option -d "4/3" "ASPECT_RATIO_CHOICE" "${ASPECT_RATIO_OPTIONS[@]}"
+    _review_option -n -d "10/11" "NTSC_43_SAR_CHOICE"  "${NTSC_43_SAR_OPTIONS[@]}"
+    _review_option -n -d "40/33" "NTSC_169_SAR_CHOICE" "${NTSC_169_SAR_OPTIONS[@]}"
+    _review_option -n -d "12/11" "PAL_43_SAR_CHOICE"   "${PAL_43_SAR_OPTIONS[@]}"
+    _review_option -n -d "16/11" "PAL_169_SAR_CHOICE"  "${PAL_169_SAR_OPTIONS[@]}"
+    VIDEO_INPUT="AJA ${AJA_DEVICE_NAME:-${AJA_DEVICE_CHOICE}} ${AJA_VIDEO_INPUT_CHOICE}"
+    AUDIO_INPUT="${AJA_AUDIO_INPUT_CHOICE}"
+    [[ "${AJA_AUDIO_INPUT_CHOICE}" = "Auto" ]] && AUDIO_INPUT="Auto (as the video input)"
+}
+_aja_grab_input(){
+    local AJA_PIXEL="v210" AJA_AUDIO="auto" AJA_SETUP="7.5" AJA_COMPONENT="smpte"
+    [[ "${PIXEL_FORMAT}" = "uyvy422" ]] && AJA_PIXEL="uyvy"
+    case "${AJA_AUDIO_INPUT_CHOICE}" in
+        "Embedded") AJA_AUDIO="embedded" ;;
+        "HDMI")     AJA_AUDIO="hdmi" ;;
+        "AES/EBU")  AJA_AUDIO="aes" ;;
+        "Analog")   AJA_AUDIO="analog" ;;
+    esac
+    [[ "${AJA_NTSC_SETUP_CHOICE}" = "0 IRE (Japan)" ]] && AJA_SETUP="0"
+    [[ "${AJA_COMPONENT_LEVELS_CHOICE}" = "Betacam" ]] && AJA_COMPONENT="beta"
+    # 2, 8 (default) or 16 channels of the card's audio, as for a DeckLink
+    # card: "4" captures 8 and the channel mapping uses channels 1-4
+    AJA_CAPTURE_CHANNELS="${DECKLINK_AUDIO_CHANNELS_CHOICE:-8}"
+    case "${AJA_CAPTURE_CHANNELS}" in
+        2|8|16) ;;
+        *) AJA_CAPTURE_CHANNELS=8 ;;
+    esac
+    # the output (-o -) and, for a file that is not Matroska, the timecode
+    # log go on in _setup_vrecord_process
+    AJA_ARGS=(--capture --device "${AJA_DEVICE_CHOICE}" --input "${AJA_VIDEO_INPUT_CHOICE}" --standard "${STANDARD// /}"
+        --pixel-format "${AJA_PIXEL}" --audio "${AJA_AUDIO}" --channels "${AJA_CAPTURE_CHANNELS}"
+        --setup "${AJA_SETUP}" --component "${AJA_COMPONENT}")
+    # the stream's exact frame rate: Matroska keeps a frame's duration in
+    # whole microseconds, which ffmpeg reads back as a near rate (19001/317
+    # for 59.94). vrecord-aja sends a frame for every frame time (a frame
+    # the card dropped is repeated, with silence), so the rate is constant
+    GRAB_INPUT+=(-r:v "${DECKLINK_FPS}" -f matroska -thread_queue_size 1024 -i pipe:0)
+}
+_aja_feed(){
+    "${AJA_BIN}" "${AJA_ARGS[@]}" < /dev/null | "${@}"
+}
+
 _setup_vrecord_input(){
     _set_ffmpeg_loglevel(){
         if [[ "$VERBOSE" = "true" ]] ; then
@@ -1110,6 +1193,7 @@ _setup_vrecord_input(){
     # set up input and playback
     GRAB_INPUT=()
     GVUSB2_ARGS=()
+    AJA_ARGS=()
     GRAB_INPUT+=("${EXTRAINPUTOPTIONS[@]}")
     if [[ "${DEVICE_INPUT_CHOICE}" = 0 ]] && [[ -z "${DECKLINK_INPUT_CHOICE}" ]] && [[ -z "${ALT_INPUT}" ]] && [[ -z "${SIGNAL_INPUT}" ]]; then
         _report -w -t "The decklink input is not found."
@@ -1197,6 +1281,9 @@ _setup_vrecord_input(){
     elif [[ "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
         _set_ffmpeg_loglevel
         _uvc_grab_input
+    elif [[ "${DEVICE_INPUT_CHOICE}" = 4 ]] ; then
+        _set_ffmpeg_loglevel
+        _aja_grab_input
     elif [[ "${DEVICE_INPUT_CHOICE}" = 2 ]] ; then
         _set_ffmpeg_loglevel
         #Mac Options
@@ -1337,9 +1424,9 @@ _setup_vrecord_process(){
     fi
     _strip_drawtext "${PLAYBACKFILTER}"
     PLAYBACKFILTER="${STRIPPED_FILTER}"
-    if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
+    if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 || "${DEVICE_INPUT_CHOICE}" = 4 ]] ; then
         WINDOW_NAME="mode:${RUNTYPE} - video:'${VIDEO_INPUT}' audio:'${AUDIO_INPUT}' - to end recording press q, esc, or close video window"
-        # DEVICE_INPUT_CHOICE=0 is decklink, other DEVICE_INPUT_CHOICE values don't yet use such filtering
+        # DEVICE_INPUT_CHOICE=0 is decklink, 3 a UVC device, 4 an AJA card; the others don't yet use such filtering
         if [[ "${VRECORD_HEADLESS}" = "1" || -n "${VRECORD_MONITOR_PIPE}" ]] ; then
             # backend/CI mode, or the Qt frontend monitoring in its own pane:
             # no player window - keep the record|player pipeline shape; the
@@ -1348,6 +1435,7 @@ _setup_vrecord_process(){
             VRECORD_STEPS="2"
         elif [[ "${RUNTYPE}" = "record" || \
             "${DEVICE_INPUT_CHOICE}" = 3 || \
+            "${DEVICE_INPUT_CHOICE}" = 4 || \
             "${SIGNAL_INPUT}" = 'true' || \
             "${PLAYBACKVIEW_CHOICE_PASS}" = "Audio + Video" || \
             "${MEDIA_PLAYER_CHOICE}" = "mpv" || \
@@ -1380,6 +1468,17 @@ _setup_vrecord_process(){
                 TC_WRITE=",metadata=mode=print:file='${TC_TMP_ESC}'"
             fi
             RECORD_COMMAND+=(-timecode_format all)
+            RECORD_COMMAND+=(-guess_layout_max 0)
+        elif [[ "${SIGNAL_INPUT}" != 'true' ]] && [[ -z "${ALT_INPUT}" ]] && [[ "${DEVICE_INPUT_CHOICE}" = 4 ]] ; then
+            # an AJA card: the start timecode is the stream's TIMECODE tag
+            # (the file's own, as from a DeckLink card); a file that is not
+            # Matroska also gets the per-frame timecodes, which vrecord-aja
+            # writes itself (its frames carry no timecode for a filter)
+            MIDDLEOPTIONS_PRES+=(-map_metadata 0:s:v:0)
+            if [[ "${CONTAINER_CHOICE}" != "Matroska" && "${RUNTYPE}" = "record" ]] ; then
+                TC_TMP=$(_maketemp .timecode.txt)
+            fi
+            # the card's channels are discrete: no guessed speaker layout
             RECORD_COMMAND+=(-guess_layout_max 0)
         fi
         RECORD_COMMAND+=("${GRAB_INPUT[@]}")
@@ -1603,6 +1702,12 @@ _setup_vrecord_process(){
     if [[ "${DEVICE_INPUT_CHOICE}" = 3 && "${#GVUSB2_ARGS[@]}" -gt 0 ]] ; then
         RECORD_COMMAND=(_uvc_gvusb2_feed "${RECORD_COMMAND[@]}")
     fi
+    # an AJA card: ffmpeg reads vrecord-aja's stream on stdin
+    if [[ "${DEVICE_INPUT_CHOICE}" = 4 && "${#AJA_ARGS[@]}" -gt 0 ]] ; then
+        [[ -n "${TC_TMP}" ]] && AJA_ARGS+=(--timecode-log "${TC_TMP}")
+        AJA_ARGS+=(-o -)
+        RECORD_COMMAND=(_aja_feed "${RECORD_COMMAND[@]}")
+    fi
     # get player command
     if [[ "${MEDIA_PLAYER_CHOICE}" = "mpv" ]] ; then
         _check_mpv
@@ -1632,9 +1737,9 @@ _setup_vrecord_process(){
             # box and letterbox the view). Resizable / fullscreen as usual.
             FFPLAY_OPTIONS+=(-y "${VRECORD_FFPLAY_HEIGHT:-720}")
         fi
-        if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] && [[ "${PLAYBACKVIEW_CHOICE_PASS}" = "Audio + Video" ]] && [[ "${RUNTYPE}" = "passthrough" || "${RUNTYPE}" = 'audiopassthrough' ]] ; then
+        if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 || "${DEVICE_INPUT_CHOICE}" = 4 ]] && [[ "${PLAYBACKVIEW_CHOICE_PASS}" = "Audio + Video" ]] && [[ "${RUNTYPE}" = "passthrough" || "${RUNTYPE}" = 'audiopassthrough' ]] ; then
             FFPLAY_OPTIONS+=(-f lavfi "amovie='pipe\:0':${PLAYBACKFILTER}")
-        elif [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] && [[ "${PLAYBACKVIEW_CHOICE}" = "Audio + Video" ]] && [[ "${RUNTYPE}" = "record" ]] ; then
+        elif [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 || "${DEVICE_INPUT_CHOICE}" = 4 ]] && [[ "${PLAYBACKVIEW_CHOICE}" = "Audio + Video" ]] && [[ "${RUNTYPE}" = "record" ]] ; then
             FFPLAY_OPTIONS+=(-f lavfi "amovie='pipe\:0':${PLAYBACKFILTER}")
         elif [[ "${DEVICE_INPUT_CHOICE}" = 2 ]] ; then
             FFPLAY_OPTIONS+=(-f lavfi "amovie='pipe\:0',${PLAYBACKFILTER}")
@@ -1647,7 +1752,7 @@ _setup_vrecord_process(){
             else
                 FFPLAY_OPTIONS+=(-i -)
             fi
-            if [[ "${OS_TYPE}" = "windows" ]] && [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
+            if [[ "${OS_TYPE}" = "windows" ]] && [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 || "${DEVICE_INPUT_CHOICE}" = 4 ]] ; then
                 _add_view_cycle
             elif [[ -n "${PLAYBACKFILTER}" ]] ; then
                 FFPLAY_OPTIONS+=(-vf "${PLAYBACKFILTER}")
@@ -4428,6 +4533,8 @@ _review_all_options(){
         _review_option -n -d "16/11" "PAL_169_SAR_CHOICE"  "${PAL_169_SAR_OPTIONS[@]}"
     elif [[ "${DEVICE_INPUT_CHOICE}" = "3" ]] ; then
         _uvc_review_options
+    elif [[ "${DEVICE_INPUT_CHOICE}" = "4" ]] ; then
+        _aja_review_options
     elif [[ "${DEVICE_INPUT_CHOICE}" = "1" ]] ; then
         _review_option -n "DVRESCUE_INPUT_CHOICE" "${DVRESCUE_DEVICES[@]}"
     elif [[ "${DEVICE_INPUT_CHOICE}" = "2" ]] ; then
@@ -4458,7 +4565,7 @@ _review_all_options(){
     else
         _review_option -d "Visual" "PLAYBACKVIEW_CHOICE" "${PLAYBACKVIEW_OPTIONS[@]}"
     fi
-    if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
+    if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 || "${DEVICE_INPUT_CHOICE}" = 4 ]] ; then
         MIDDLEOPTIONS_ALL+=(-metadata creation_time=now)
         MIDDLEOPTIONS_PRES+=(${EXTRAOUTPUTOPTIONS[@]})
     elif [[ "${DEVICE_INPUT_CHOICE}" = "1" ]] ; then
@@ -5057,6 +5164,12 @@ AUDIO_DEVICES+=("Blackmagic")
 
 # list of selections for each vrecord option
 VIDEO_INPUT_OPTIONS=("SDI" "HDMI" "Composite" "Component" "S-Video")
+# an AJA card's inputs (which ones a card has: vrecord-aja --list); the audio
+# source "Auto" follows the video input (SDI embedded, HDMI, analog)
+AJA_VIDEO_INPUT_OPTIONS=("SDI 1" "SDI 2" "SDI 3" "SDI 4" "SDI 5" "SDI 6" "SDI 7" "SDI 8" "HDMI 1" "HDMI 2" "HDMI 3" "HDMI 4" "Composite" "S-Video" "Component")
+AJA_AUDIO_INPUT_OPTIONS=("Auto" "Embedded" "HDMI" "AES/EBU" "Analog")
+AJA_NTSC_SETUP_OPTIONS=("7.5 IRE (US)" "0 IRE (Japan)")
+AJA_COMPONENT_LEVELS_OPTIONS=("SMPTE" "Betacam")
 TEST_SIGNAL_PATTERN_OPTIONS=("SMPTE SD Bars (75%)" "EBU Bars (75%)" "SMPTE SD Bars (100%)" "EBU Bars (100%)" "SMPTE RP 219 \"HDTV\" Bars (75%)" "SMPTE RP 219 \"UHDTV\" Bars (75%, BT.2020)" "BT.2111 HDR Bars (HLG 1080p)" "BT.2111 HDR Bars (PQ 1080p)" "BT.2111 HDR Bars (HLG 2160p)" "BT.2111 HDR Bars (PQ 2160p)" "FFmpeg Bars" "Test Pattern" "RGB Bars" "YUV Bars")
 TEST_SIGNAL_AUDIO_OPTIONS=("1 kHz Tone" "Stereo 1k/440" "Silence")
 AUDIO_INPUT_OPTIONS=("Analog" "SDI Embedded Audio" "Digital Audio (AES/EBU)" "Analog (XLR)" "Analog (RCA)" "Microphone")
@@ -5202,12 +5315,12 @@ fi
 
 # audio bit depth for PCM / FLAC (read by the codec lookups below)
 _review_option -n -d "24-bit" "AUDIO_BIT_DEPTH_CHOICE" "${AUDIO_BIT_DEPTH_OPTIONS[@]}"
-if [[ "${DEVICE_INPUT_CHOICE}" = "0" || "${DEVICE_INPUT_CHOICE}" = "3" ]] ; then
+if [[ "${DEVICE_INPUT_CHOICE}" = "0" || "${DEVICE_INPUT_CHOICE}" = "3" || "${DEVICE_INPUT_CHOICE}" = "4" ]] ; then
     if [[ "${AUDIO_CODEC_CHOICE}" = "Opus" ]] && [[ "${CONTAINER_CHOICE}" != "Matroska" ]] && [[ "${CONTAINER_CHOICE}" != "MP4" ]] ; then
         _report -w "Opus audio can only be recorded to Matroska or MP4 (not ${CONTAINER_CHOICE}). Please choose another audio codec or file format in ${SCRIPTNAME} -e or the configuration file at ${CONFIG_FILE}."
         exit 2
     fi
-    if [[ "${DEVICE_INPUT_CHOICE}" = "0" ]] && [[ "${DECKLINK_AUDIO_CHANNELS_CHOICE}" = "2" ]] && [[ "${AUDIO_MAPPING_CHOICE}" == *"3 & 4"* ]] ; then
+    if [[ "${DEVICE_INPUT_CHOICE}" = "0" || "${DEVICE_INPUT_CHOICE}" = "4" ]] && [[ "${DECKLINK_AUDIO_CHANNELS_CHOICE}" = "2" ]] && [[ "${AUDIO_MAPPING_CHOICE}" == *"3 & 4"* ]] ; then
         _report -w "The audio channel mapping \"${AUDIO_MAPPING_CHOICE}\" needs channels 3 and 4, but only 2 capture channels are selected. Please choose 4 or more capture channels or another mapping."
         exit 2
     fi
@@ -5285,6 +5398,8 @@ fi
 
 if [[ "${DEVICE_INPUT_CHOICE}" = "0" ]] ; then
     _report -d "Summary: ${VIDEOCODECNAME}/${FORMAT} ${PIXEL_FORMAT} file from ${STANDARD} ${VIDEO_INPUT} ${AUDIO_INPUT}. ${TECHNICIAN_TEXT} Frame MD5s=${FRAMEMD5_CHOICE} Inputs recorded to ${VRECORD_OUTPUT} and Auxiliary Files created in ${LOGDIR}. ${DURATION_TEXT}"
+elif [[ "${DEVICE_INPUT_CHOICE}" = "4" ]] ; then
+    _report -d "Summary: ${VIDEOCODECNAME}/${FORMAT} ${PIXEL_FORMAT} file from ${STANDARD} on the AJA card ${AJA_DEVICE_NAME:-${AJA_DEVICE_CHOICE}} (video ${AJA_VIDEO_INPUT_CHOICE}, audio ${AUDIO_INPUT}). ${TECHNICIAN_TEXT} Frame MD5s=${FRAMEMD5_CHOICE} Inputs recorded to ${VRECORD_OUTPUT} and Auxiliary Files created in ${LOGDIR}. ${DURATION_TEXT}"
 elif [[ "${DEVICE_INPUT_CHOICE}" = "3" ]] ; then
     _report -d "Summary: ${VIDEOCODECNAME}/${FORMAT} file from UVC device ${VIDEO_INPUT} (${UVC_FORMAT_CHOICE:-Auto} ${UVC_SIZE_CHOICE:-Auto} @ ${UVC_FPS_CHOICE:-Auto}, ${UVC_SCAN_CHOICE:-Progressive}), audio ${AUDIO_INPUT}. ${TECHNICIAN_TEXT} Frame MD5s=${FRAMEMD5_CHOICE} Inputs recorded to ${VRECORD_OUTPUT} and Auxiliary Files created in ${LOGDIR}. ${DURATION_TEXT}"
 elif [[ "${DEVICE_INPUT_CHOICE}" = "1" ]] ; then
@@ -5293,7 +5408,7 @@ elif [[ "${DEVICE_INPUT_CHOICE}" = "2" ]] ; then
     _report -d "Summary: Recording audio from ${AUDIO_DEV_CHOICE}. ${TECHNICIAN_TEXT} Inputs recorded to ${VRECORD_OUTPUT} and Auxiliary Files created in ${LOGDIR}. ${DURATION_TEXT}"
 fi
 
-if [[ "${DEVICE_INPUT_CHOICE}" = "0" ]] || [[ "${DEVICE_INPUT_CHOICE}" = "2" ]] ; then
+if [[ "${DEVICE_INPUT_CHOICE}" = "0" ]] || [[ "${DEVICE_INPUT_CHOICE}" = "2" ]] || [[ "${DEVICE_INPUT_CHOICE}" = "4" ]] ; then
     if [[ "${INVERT_PHASE_2}" = "true" ]] ; then
         _report -w "WARNING: Option to invert phase of second audio channel has been selected"
     fi
@@ -5301,7 +5416,7 @@ if [[ "${DEVICE_INPUT_CHOICE}" = "0" ]] || [[ "${DEVICE_INPUT_CHOICE}" = "2" ]] 
         _report -w "WARNING: Option to invert phase of fourth audio channel has been selected"
     fi
 fi
-if [[ "${DEVICE_INPUT_CHOICE}" = "0" ]] ; then
+if [[ "${DEVICE_INPUT_CHOICE}" = "0" || "${DEVICE_INPUT_CHOICE}" = "4" ]] ; then
     if [[ "${SIGNAL_INT_CHOICE}" != "auto" ]] ; then
         _report -w "WARNING: The configuration ignores the interlacement of the input and forces it to ${SIGNAL_INT_CHOICE}. Set to 'auto' if you prefer to keep the interlacement as the device describes it."
     fi
@@ -5364,6 +5479,13 @@ if [[ "${DEVICE_INPUT_CHOICE}" = 0 ]] ; then
         _writeingestlog "video_card_driver_version" "${VIDEO_CARD_DRIVER_VERSION}"
     fi
     _writeingestlog "video_card_name" "${DECKLINK_INPUT_CHOICE}"
+elif [[ "${DEVICE_INPUT_CHOICE}" = 4 ]] ; then
+    _writeingestlog "video_card_name" "${AJA_DEVICE_NAME:-${AJA_DEVICE_CHOICE}}"
+    _writeingestlog "video_card_input" "${AJA_VIDEO_INPUT_CHOICE}"
+    _writeingestlog "audio_card_input" "${AUDIO_INPUT}"
+    if [[ -n "${AJA_BIN}" ]] ; then
+        _writeingestlog "capture_helper" "$("${AJA_BIN}" --version 2>/dev/null)"
+    fi
 elif [[ "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
     _writeingestlog "video_capture_device" "${UVC_VIDEO_DEVICE_NAME:-${UVC_VIDEO_DEVICE}}"
     _writeingestlog "audio_capture_device" "${UVC_AUDIO_DEVICE_NAME:-${UVC_AUDIO_DEVICE:-none (silent track)}}"
@@ -5392,6 +5514,8 @@ _setup_vrecord_process
 if [[ "${VRECORD_STEPS}" = "2" ]] ; then
     if [[ "${RECORD_COMMAND[0]}" = "_uvc_gvusb2_feed" ]] ; then
         _writeingestlog "Record command" "${GVUSB2_CAPTURE_BIN}" "${GVUSB2_ARGS[@]}" "|" "${RECORD_COMMAND[@]:1}"
+    elif [[ "${RECORD_COMMAND[0]}" = "_aja_feed" ]] ; then
+        _writeingestlog "Record command" "${AJA_BIN}" "${AJA_ARGS[@]}" "|" "${RECORD_COMMAND[@]:1}"
     else
         _writeingestlog "Record command" "${RECORD_COMMAND[@]}"
     fi
@@ -5442,6 +5566,17 @@ if [[ -f "${FULL_CAPTURE_LOG}" ]] && grep -q "No input signal detected" "${FULL_
     fi
     _writeingestlog "input signal" "missing for part or all of the recording"
 fi
+# an AJA card: vrecord-aja notes what the input carries at the start and at
+# each change ("input none" when the signal goes, "input <standard>" when it
+# comes back). Frames without the recording's standard hold no picture from
+# the source.
+if [[ "${DEVICE_INPUT_CHOICE}" = "4" && "${SIGNAL_INPUT}" != 'true' && -z "${ALT_INPUT}" && -f "${FULL_CAPTURE_LOG}" ]] ; then
+    AJA_INPUT_STATES="$(grep -o 'vrecord-aja: input [^ ]*' "${FULL_CAPTURE_LOG}" | awk '{print $3}')"
+    if [[ -n "${AJA_INPUT_STATES}" ]] && grep -qvx -- "${STANDARD// /}" <<< "${AJA_INPUT_STATES}" ; then
+        _report -w "The AJA card's input did not carry ${STANDARD_CHOICE} for part or all of this recording (it reported: $(sort -u <<< "${AJA_INPUT_STATES}" | tr '\n' ' ')) - those frames hold no picture from the source. Check the source, its cable and the Standard on the Decklink tab (details in ${FULL_CAPTURE_LOG})."
+        _writeingestlog "input signal" "missing or in another standard for part or all of the recording"
+    fi
+fi
 # ffmpeg failing to write the recording (a header it could not write, an
 # output it could not open) leaves a file that is no recording: say so and
 # exit non-zero. (A non-zero record exit alone is no failure: closing the
@@ -5454,9 +5589,19 @@ if [[ "${P1_ERR}" != "0" && -f "${FULL_CAPTURE_LOG}" ]] && \
 fi
 trap _cleanup SIGHUP SIGINT SIGTERM
 
-if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
+if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 || "${DEVICE_INPUT_CHOICE}" = 4 ]] ; then
     # timecode document handling
     if [[ -f "${TC_TMP}" ]] ; then
+        # an AJA card's log is vrecord-aja's: it also lists the frames still
+        # on their way to ffmpeg when the recording ended, so it is cut to
+        # the frames the file holds (the container's own count, read from
+        # its header)
+        if [[ "${DEVICE_INPUT_CHOICE}" = 4 ]] ; then
+            AJA_FILE_FRAMES="$(mediainfo --Inform='Video;%FrameCount%' "${VRECORD_OUTPUT}" 2>/dev/null | head -n 1 | tr -d '\r')"
+            if [[ "${AJA_FILE_FRAMES}" =~ ^[0-9]+$ ]] ; then
+                awk -v n="${AJA_FILE_FRAMES}" '/^frame:/ { c++ } c <= n' "${TC_TMP}" > "${TC_TMP}.cut" && _mv_tmp_file -f "${TC_TMP}.cut" "${TC_TMP}"
+            fi
+        fi
         _mv_tmp_file "${TC_TMP}" "${TIMECODE_LOG}"
     fi
     # benchmark handing
@@ -5617,6 +5762,33 @@ if [[ "${DEVICE_INPUT_CHOICE}" = 0 || "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
         done
         _report -w "Dropped frames timestamps: ${DROPPED_FRAMES_TIMESTAMPS}"
         _writeingestlog "DROPPED_FRAMES_TIMESTAMPS" "${DROPPED_FRAMES_TIMESTAMPS}"
+    fi
+
+    # an AJA card: frames it dropped (vrecord-aja repeated the frame before
+    # for each, with silence) and frame times it sent nothing at all (black
+    # frames with silence) - the file keeps its length and sync either way.
+    # The totals are vrecord-aja's closing line; without one (it was stopped)
+    # its notes are counted
+    if [[ "${DEVICE_INPUT_CHOICE}" = 4 && "${SIGNAL_INPUT}" != 'true' && -z "${ALT_INPUT}" ]] ; then
+        AJA_END="$(grep -o 'vrecord-aja: end: .*' "${FULL_CAPTURE_LOG}" | tail -n 1)"
+        AJA_REPEATED="$(sed -n 's/.*, \([0-9]*\) repeated .*/\1/p' <<< "${AJA_END}")"
+        AJA_BLACK="$(sed -n 's/.*, \([0-9]*\) black .*/\1/p' <<< "${AJA_END}")"
+        if [[ -z "${AJA_REPEATED}" ]] ; then
+            AJA_REPEATED="$(grep -o 'the card dropped [0-9]* frame' "${FULL_CAPTURE_LOG}" | awk '{n+=$4} END {print n+0}')"
+        fi
+        if [[ -z "${AJA_BLACK}" ]] ; then
+            AJA_BLACK="$(grep -o 'again ([0-9]* black' "${FULL_CAPTURE_LOG}" | tr -d '(' | awk '{n+=$2} END {print n+0}')"
+        fi
+        if [[ "${AJA_REPEATED}" -gt 0 ]] ; then
+            cowsay "$(_report -w "WARNING: The AJA card dropped ${AJA_REPEATED} frame(s) during this recording. Each was filled with a repeat of the frame before it, with silent audio, so the file keeps its length and sync, but those frames are missing from the tape's content. A dropped frame usually means the computer or the disk could not keep up.")"
+            _writeingestlog "AJA dropped frames" "${AJA_REPEATED} (repeated, with silence)"
+        else
+            _writeingestlog "AJA dropped frames" "none"
+        fi
+        if [[ "${AJA_BLACK}" -gt 0 ]] ; then
+            _report -w "The AJA card sent no frames for ${AJA_BLACK} frame time(s) of this recording (no signal on its input?): black frames with silence fill them, so the file keeps its length and sync."
+            _writeingestlog "AJA frames without a picture" "${AJA_BLACK} (black, with silence)"
+        fi
     fi
 
     # check for input buffer overrun error

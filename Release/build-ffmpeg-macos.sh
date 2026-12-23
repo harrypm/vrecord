@@ -17,9 +17,13 @@
 # copied into ffmpeg-lib/ and relinked to @loader_path/../ffmpeg-lib by
 # dylibbundler, then ad-hoc signed. The result needs no Homebrew at runtime.
 #
+# Also libajantv2 (AJA's NTV2 SDK 18.0.0, MIT), static, into aja/: the library
+# vrecord-aja (qt6/aja, the AJA capture helper) is built with - the same
+# release as Linux / Windows.
+#
 #   bash Release/build-ffmpeg-macos.sh [OUT_DIR]
 #     OUT_DIR (default $HOME/vrecord-build/ffmpeg-ma-macos):
-#       bin/ffmpeg-ma bin/ffplay-ma bin/ffprobe-ma  ffmpeg-lib/*.dylib  BUILDINFO
+#       bin/ffmpeg-ma bin/ffplay-ma bin/ffprobe-ma  ffmpeg-lib/*.dylib  aja/  BUILDINFO
 #
 # Build tools / libraries (CI installs them):
 #   brew install pkg-config nasm meson ninja cmake sdl2 sdl3 freetype fribidi x264 openh264 opus dylibbundler
@@ -184,6 +188,28 @@ for f in "$OUT"/ffmpeg-lib/*.dylib "$OUT"/bin/* ; do
     [[ -f "$f" ]] && codesign --force -s - "$f"
 done
 
+# ---------------------------------------------------------------- libajantv2 (static)
+# AJA's NTV2 SDK, the pinned release on every platform: the static library,
+# its headers and CMake package in aja/ (the qt6 build: -Dajantv2_DIR=
+# $OUT/aja/lib/cmake/ajantv2). No demos, tools, tests or driver (the macOS
+# driver comes from AJA's installer), no plugin loading (that needs mbedtls).
+# Its configure writes ntv2version.h into the source tree: unpacked fresh.
+AJA_TAG=ntv2_18_0_0
+step "libajantv2 18.0.0 (static)"
+fetch "https://github.com/aja-video/libajantv2/archive/refs/tags/${AJA_TAG}.tar.gz" "libajantv2-${AJA_TAG}.tar.gz" \
+      46ea35f131ac795107d953d86de63fe3a490594b8abb109ad2d1efcb2eeaf1fa
+rm -rf "$WORK/libajantv2-${AJA_TAG}" "$WORK/libajantv2-build" "$OUT/aja"
+tar -xzf "$DL/libajantv2-${AJA_TAG}.tar.gz" -C "$WORK"
+AJA_LOG="$WORK/libajantv2.log"
+{
+    cmake -S "$WORK/libajantv2-${AJA_TAG}" -B "$WORK/libajantv2-build" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$OUT/aja" -DCMAKE_INSTALL_LIBDIR=lib \
+        -DAJANTV2_DISABLE_DEMOS=ON -DAJANTV2_DISABLE_DRIVER=ON -DAJANTV2_DISABLE_TESTS=ON \
+        -DAJANTV2_DISABLE_TOOLS=ON -DAJANTV2_DISABLE_PLUGIN_LOAD=ON \
+    && cmake --build "$WORK/libajantv2-build" -j"$JOBS" \
+    && cmake --install "$WORK/libajantv2-build"
+} > "$AJA_LOG" 2>&1 || { echo "::error::libajantv2 did not build" ; tail -60 "$AJA_LOG" ; exit 1 ; }
+
 # ---------------------------------------------------------------- checks
 step "checks"
 FAILS=0
@@ -231,9 +257,19 @@ done
 for enc in libopus libopenh264 libx264 h264_videotoolbox ffv1 libopenjpeg ; do
     [[ "$ENCODERS" == *" $enc "* ]] && echo "ok  encoder $enc" || { echo "::error::no $enc encoder" ; FAILS=$((FAILS + 1)) ; }
 done
+# libajantv2: the static library, the CMake package vrecord-aja is built
+# with, and the pinned release (vrecord-aja itself is checked by the Qt6
+# self-test: it starts and its simulated card streams)
+AJAVER="$(grep -h -E '^#define AJA_NTV2_SDK_VERSION_(MAJOR|MINOR|POINT)' "$OUT"/aja/include/libajantv2/ajantv2/includes/ntv2version.h 2> /dev/null | awk '{print $3}' | paste -sd. -)"
+if [[ -f "$OUT/aja/lib/libajantv2.a" && -f "$OUT/aja/lib/cmake/ajantv2/ajantv2Config.cmake" && "$AJAVER" == 18.0.0 ]] ; then
+    echo "ok  libajantv2 $AJAVER"
+else
+    echo "::error::libajantv2 18.0.0 is not in $OUT/aja (found '${AJAVER}')" ; FAILS=$((FAILS + 1))
+fi
 {
     echo "ffmpeg-ma for macOS $(uname -m), built $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "FFmpeg 9.0.1 + ffmpeg-ma-patch ${PATCH_COMMIT} + vrecord 0100 (DeckLink IID) / 0101 (dshow close) / 0102 (dshow format change) / 0103 (Vulkan-Headers 1.4.370); HarfBuzz ${HB} and OpenJPEG ${OPJ} (static); DeckLink headers ${DLSDK_COMMIT}"
+    echo "libajantv2 ${AJA_TAG} (aja/, static, for vrecord-aja)"
     "$OUT/bin/ffmpeg-ma" -hide_banner -buildconf 2>&1 | head -40
 } > "$OUT/BUILDINFO"
 du -sh "$OUT"

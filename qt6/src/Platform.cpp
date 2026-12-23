@@ -214,6 +214,24 @@ QString toolPath(const QString& packageRoot, const QString& baseName) {
     return found.isEmpty() ? QDir(packageRoot).filePath(QStringLiteral("bin/") + exe(baseName)) : found;
 }
 
+QString besideProgram(const QString& baseName) {
+    if (!QCoreApplication::instance()) {
+        return {};
+    }
+    const QString appDir = QCoreApplication::applicationDirPath();
+    QStringList dirs{appDir};
+    if (appDir.endsWith(QStringLiteral(".app/Contents/MacOS"))) {
+        dirs << QDir(appDir).filePath(QStringLiteral("../../.."));
+    }
+    for (const QString& dir : dirs) {
+        const QFileInfo candidate(QDir(dir).filePath(exe(baseName)));
+        if (candidate.isFile() && candidate.isExecutable()) {
+            return QDir::cleanPath(candidate.absoluteFilePath());
+        }
+    }
+    return {};
+}
+
 QString childPath(const QString& packageRoot, const QString& currentPath) {
     QStringList parts;
     for (const QString& dir : toolDirs(packageRoot)) {

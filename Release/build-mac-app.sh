@@ -370,6 +370,9 @@ if [ -n "$QT6_BIN" ] ; then
     cp -a "$APP" "$QT6_APP"
     cp -a "$QT6_BIN" "$QT6_APP/Contents/MacOS/VrecordQt6"
     [ -x "$QT6_BUILD/vsignal" ] && cp -a "$QT6_BUILD/vsignal" "$QT6_APP/Contents/MacOS/vsignal"
+    # the AJA capture helper (libajantv2 linked in): the bundle is complete
+    [ -x "$QT6_BUILD/vrecord-aja" ] || { echo "ERROR: $QT6_BUILD has no vrecord-aja - configure qt6/ with -Dajantv2_DIR (build-ffmpeg-macos.sh's aja/)" >&2 ; exit 1 ; }
+    cp -a "$QT6_BUILD/vrecord-aja" "$QT6_APP/Contents/MacOS/vrecord-aja"
     chmod +x "$QT6_APP/Contents/MacOS/VrecordQt6"
     # its own identity, so both apps can be installed side by side
     /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable VrecordQt6" \

@@ -89,6 +89,32 @@ tool mpv          "mpv v"                 "$PKG/bin/mpv.com" --version
 tool xmlstarlet   "1.6"                   "$PKG/bin/xml.exe" --version
 tool deckcontrol  "getcurrentstate"       "$PKG/bin/deckcontrol.exe"
 tool mkvpropedit  "mkvpropedit"           "$PKG/bin/mkvpropedit.exe" --version
+# vrecord-aja: the AJA capture helper (Qt6 and combined packages). Its
+# simulated card needs no card: the stream it writes reads back, and through
+# a pipe (binary stdout, as the backend runs it) ffmpeg takes every frame
+if [[ "$FLAVOUR" != gtk ]] ; then
+    if [[ -f "$PKG/bin/vrecord-aja.exe" ]] ; then
+        tool vrecord-aja "vrecord-aja 1."  "$PKG/bin/vrecord-aja.exe" --version
+        AJA_OUT="$(cygpath -m "$WORK/aja-sim.mkv")"
+        if isolated VRECORD_AJA_SIM_FAST=1 /usr/bin/timeout -k 5 60 "$PKG/bin/vrecord-aja.exe" --capture --device sim --standard ntsc \
+                --frames 10 -o "$AJA_OUT" < /dev/null > "$WORK/aja.out" 2>&1 ; then
+            read_back="$(isolated "$PKG/bin/ffprobe-ma.exe" -v error -count_frames -select_streams v:0 \
+                         -show_entries stream=width,height,nb_read_frames -of csv=p=0 "$AJA_OUT" 2> /dev/null | tr -d '\r' | grep -m1 .)"
+            [[ "$read_back" == "720,486,10" ]] && pass "vrecord-aja: the simulated card's stream reads back (10 NTSC frames)" \
+                || fail "vrecord-aja: the simulated card's stream reads back (got '${read_back}')"
+        else
+            fail "vrecord-aja: simulated capture ($(head -c 300 "$WORK/aja.out" | tr '\n' ' '))"
+        fi
+        piped="$(isolated VRECORD_AJA_SIM_FAST=1 /usr/bin/timeout -k 5 60 "$PKG/bin/vrecord-aja.exe" --capture --device sim --standard pal \
+                     --frames 25 -o - 2> "$WORK/aja-pipe.err" < /dev/null \
+                 | isolated /usr/bin/timeout -k 5 60 "$PKG/bin/ffmpeg-ma.exe" -hide_banner -v error -r:v 25 -f matroska -i pipe:0 \
+                     -map 0:v:0 -f framecrc - 2>&1 | tr -d '\r' | grep -c '^0,')"
+        [[ "$piped" == "25" ]] && pass "vrecord-aja: its stream through a pipe into ffmpeg (25 PAL frames)" \
+            || fail "vrecord-aja: its stream through a pipe into ffmpeg (${piped} frames; $(head -c 300 "$WORK/aja-pipe.err" | tr '\n' ' '))"
+    else
+        fail "vrecord-aja.exe packaged"
+    fi
+fi
 # gtkdialog: the GTK interface (GTK and combined packages only)
 if [[ "$FLAVOUR" != qt6 ]] ; then
     if [[ -f "$PKG/bin/gtkdialog.exe" ]] ; then
@@ -152,6 +178,20 @@ elif [[ -n "$APP" && -f "$APP" ]] ; then
         cat "$PKG/VrecordQt6-selftest-trace.log" 2>/dev/null || echo "(no trace)"
     fi
     if [[ $rc -eq 0 && -f "$PKG/VrecordQt6-selftest.log" ]] ; then pass "$(basename "$APP") --self-test" ; else fail "$(basename "$APP") --self-test (exit $rc)" ; fi
+    # an AJA card - vrecord-aja's simulated one: its live stream into the
+    # preview and through the packaged backend (bash, the pipe, ffmpeg), the
+    # file probed and decoded as for a real card
+    ( cd "$PKG" && VRECORD_AJA_SIMULATE=1 /usr/bin/timeout 600 "./$(basename "$APP")" --cli --scratch --clean \
+        --report "$(cygpath -w "$WORK/aja-report.json")" --set ID=ci-aja --set DEVICE_INPUT_CHOICE=4 --set AJA_DEVICE_CHOICE=sim \
+        aja-devices \; preview 3 \; record 3 \; passthrough 2 > "$WORK/aja-cli.txt" 2>&1 )
+    rc=$?
+    if [[ $rc -eq 0 ]] ; then
+        pass "AJA (simulated card): preview, record and passthrough through the backend"
+    else
+        fail "AJA (simulated card): preview, record and passthrough through the backend (exit $rc)"
+        tail -40 "$WORK/aja-cli.txt"
+        echo "--- backend log:" ; cat "$PKG/VrecordQt6-backend-cli.log" 2> /dev/null | tail -40
+    fi
 else
     fail "Qt6 app packaged"
 fi

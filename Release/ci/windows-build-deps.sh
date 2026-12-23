@@ -87,6 +87,41 @@ if [[ ! -x "$B/deckcontrol-src/deckcontrol.exe" ]] ; then
         deckcontrol.cpp DeckLinkAPIDispatch_win.cpp -o deckcontrol.exe -pthread -lole32 -loleaut32)
 fi
 
+# ---------------------------------------------------------------- libajantv2
+# AJA's NTV2 SDK 18.0.0 (MIT), the pinned release on every platform: the
+# static library, its headers and CMake package in aja/, for vrecord-aja
+# (build-windows-portable.sh: -Dajantv2_DIR=$B/aja/lib/cmake/ajantv2). AJA
+# builds it with MSVC only: vrecord's MinGW-w64 patch (Release/vendor/
+# libajantv2). No demos, tools, tests or driver (the Windows driver comes
+# from AJA's installer), no plugin loading (that needs mbedtls). Its
+# configure writes ntv2version.h into the source tree: unpacked fresh.
+AJA_TAG=ntv2_18_0_0
+if [[ ! -f "$B/aja/lib/cmake/ajantv2/ajantv2Config.cmake" ]] ; then
+    step "libajantv2 18.0.0"
+    fetch "https://github.com/aja-video/libajantv2/archive/refs/tags/${AJA_TAG}.tar.gz" "libajantv2-${AJA_TAG}.tar.gz" \
+          46ea35f131ac795107d953d86de63fe3a490594b8abb109ad2d1efcb2eeaf1fa
+    rm -rf "$B/libajantv2-${AJA_TAG}" "$B/libajantv2-build" "$B/aja"
+    tar -xzf "$DL/libajantv2-${AJA_TAG}.tar.gz" -C "$B"
+    for p in "$ROOT"/Release/vendor/libajantv2/*.patch ; do
+        (cd "$B/libajantv2-${AJA_TAG}" && patch -p1 -N -s -i "$p")
+    done
+    cmake -S "$B/libajantv2-${AJA_TAG}" -B "$B/libajantv2-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$B/aja" -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF \
+        -DAJANTV2_DISABLE_DEMOS=ON -DAJANTV2_DISABLE_DRIVER=ON -DAJANTV2_DISABLE_TESTS=ON \
+        -DAJANTV2_DISABLE_TOOLS=ON -DAJANTV2_DISABLE_PLUGIN_LOAD=ON
+    cmake --build "$B/libajantv2-build" -j "$JOBS"
+    cmake --install "$B/libajantv2-build"
+    rm -rf "$B/libajantv2-${AJA_TAG}" "$B/libajantv2-build"
+fi
+# the pinned release, with its CMake package (vrecord-aja itself is checked
+# by the package tests: it starts and its simulated card streams)
+AJAVER="$(grep -h -E '^#define AJA_NTV2_SDK_VERSION_(MAJOR|MINOR|POINT)' "$B"/aja/include/libajantv2/ajantv2/includes/ntv2version.h 2> /dev/null | awk '{print $3}' | paste -sd.)"
+if [[ -f "$B/aja/lib/libajantv2.a" && -f "$B/aja/lib/cmake/ajantv2/ajantv2Config.cmake" && "$AJAVER" == 18.0.0 ]] ; then
+    echo "ok  libajantv2 $AJAVER"
+else
+    echo "::error::libajantv2 18.0.0 is not in $B/aja (found '${AJAVER}')" ; exit 1
+fi
+
 # ---------------------------------------------------------------- gtkdialog (legacy UI)
 # puppylinux-woof-CE gtkdialog 0.8.5e (as the amiaos formula) + vrecord's
 # Windows patch; GTK3 build

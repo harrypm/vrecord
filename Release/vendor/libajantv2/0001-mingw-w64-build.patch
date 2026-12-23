@@ -1,0 +1,258 @@
+vrecord: build libajantv2 18.0.0 (ntv2_18_0_0) with MinGW-w64 (MSYS2 UCRT64)
+
+AJA builds the Windows SDK with MSVC only. These changes let the static
+library build with GCC / MinGW-w64; MSVC builds are unchanged (every change
+is under __MINGW32__ or is portable C++):
+
+- ajabase/common/types.h: MinGW has <stdint.h>; the MSVC __int8 .. __int64
+  typedefs (and the intptr_t ones) are kept for MSVC only.
+- ajabase/common/timecode.cpp: <stdlib.h> / <string.h> / <wctype.h> for
+  MinGW too (MSVC's headers pull them in on their own).
+- ajabase/common/options_popt.cpp: pointer alignment checks through
+  uintptr_t, not unsigned long (32 bits on 64-bit Windows).
+- ajabase/system/windows/processimpl.cpp: std::min, not the min macro.
+- ajabase/system/windows/infoimpl.cpp: no _bstr_t narrow-string conversion
+  (_com_util::ConvertStringToBSTR / ConvertBSTRToString: MSVC links them
+  from comsuppw.lib, MinGW-w64 13 only declares them, MinGW-w64 14 defines
+  them inline): the WMI query strings are wide and the result goes through
+  WideCharToMultiByte. The declarations getOSName_WMI jumped over with goto
+  (GCC refuses to cross an initialisation) are hoisted, and start out null
+  so the cleanup only releases what was made.
+- ajantv2/src/win/ntv2windriverinterface.cpp: the property-set GUID as a
+  plain const GUID (MinGW's ks.h has no DEFINE_GUIDSTRUCT / DEFINE_GUIDNAMED
+  pair that works there).
+
+Applied by Release/ci/windows-build-deps.sh (patch -p1).
+
+diff --git a/ajabase/common/options_popt.cpp b/ajabase/common/options_popt.cpp
+index 64dea7b..dd4c977 100644
+--- a/ajabase/common/options_popt.cpp
++++ b/ajabase/common/options_popt.cpp
+@@ -3001,7 +3001,7 @@ int poptSaveLongLong(long long * arg, unsigned int argInfo, long long aLongLong)
+ int poptSaveLong(long * arg, unsigned int argInfo, long aLong)
+ {
+ 	/* XXX Check alignment, may fail on funky platforms. */
+-	if (arg == NULL || (((unsigned long)arg) & (sizeof(*arg)-1)))
++	if (arg == NULL || (((uintptr_t)arg) & (sizeof(*arg)-1)))
+ 	return POPT_ERROR_NULLARG;
+ 
+ 	if (aLong != 0 && LF_ISSET(RANDOM)) {
+@@ -3025,7 +3025,7 @@ int poptSaveLong(long * arg, unsigned int argInfo, long aLong)
+ int poptSaveInt(int * arg, unsigned int argInfo, long aLong)
+ {
+ 	/* XXX Check alignment, may fail on funky platforms. */
+-	if (arg == NULL || (((unsigned long)arg) & (sizeof(*arg)-1)))
++	if (arg == NULL || (((uintptr_t)arg) & (sizeof(*arg)-1)))
+ 	return POPT_ERROR_NULLARG;
+ 
+ 	if (aLong != 0 && LF_ISSET(RANDOM)) {
+@@ -3049,7 +3049,7 @@ int poptSaveInt(int * arg, unsigned int argInfo, long aLong)
+ int poptSaveShort(short * arg, unsigned int argInfo, long aLong)
+ {
+ 	/* XXX Check alignment, may fail on funky platforms. */
+-	if (arg == NULL || (((unsigned long)arg) & (sizeof(*arg)-1)))
++	if (arg == NULL || (((uintptr_t)arg) & (sizeof(*arg)-1)))
+ 	return POPT_ERROR_NULLARG;
+ 
+ 	if (aLong != 0 && LF_ISSET(RANDOM)) {
+diff --git a/ajabase/common/timecode.cpp b/ajabase/common/timecode.cpp
+index cba7266..0e4de60 100644
+--- a/ajabase/common/timecode.cpp
++++ b/ajabase/common/timecode.cpp
+@@ -17,7 +17,7 @@
+ #include <vector>
+ using namespace std;
+ 
+-#if defined(AJA_MAC) || defined(AJA_LINUX) || defined(AJA_BAREMETAL)
++#if defined(AJA_MAC) || defined(AJA_LINUX) || defined(AJA_BAREMETAL) || defined(__MINGW32__)
+ #include <stdlib.h>
+ #include <string.h>
+ #include <wctype.h>
+diff --git a/ajabase/common/types.h b/ajabase/common/types.h
+index afdb1ea..3dde6c7 100644
+--- a/ajabase/common/types.h
++++ b/ajabase/common/types.h
+@@ -37,6 +37,16 @@
+ 
+ 	#define AJA_MAX_PATH (256)
+ 
++	#if defined(__MINGW32__)
++		//	MinGW-w64 has <stdint.h>; its __int8 ... __int64 are macros that
++		//	only exist once a system header is in, which may not be yet here
++		#include <stdint.h>
++		#if defined(_WIN64)
++			#define AJA_OS_64
++		#else
++			#define AJA_OS_32
++		#endif
++	#else
+ 	typedef signed __int8	 int8_t;
+ 	typedef signed __int16	 int16_t;
+ 	typedef signed __int32	 int32_t;
+@@ -55,6 +65,7 @@
+ 		typedef unsigned __int32  uintptr_t;
+ 		#define AJA_OS_32
+ 	#endif
++	#endif	//	!defined(__MINGW32__)
+ 	#define AJA_LITTLE_ENDIAN
+ 
+ 	// This adds the ability to format 64-bit entities
+diff --git a/ajabase/system/windows/infoimpl.cpp b/ajabase/system/windows/infoimpl.cpp
+index 73a9ee1..803a298 100644
+--- a/ajabase/system/windows/infoimpl.cpp
++++ b/ajabase/system/windows/infoimpl.cpp
+@@ -23,6 +23,23 @@
+ #include <Wbemidl.h>  // links with wbemuuid.lib
+ #include <sstream>
+ 
++//	A BSTR in the ANSI code page, as _bstr_t's const char* gives it, but
++//	without _com_util::ConvertBSTRToString: MSVC links that from comsuppw.lib,
++//	MinGW-w64 13 only declares it and MinGW-w64 14 defines it inline, so this
++//	file uses neither of _bstr_t's narrow-string conversions
++static std::string BSTRToString(BSTR inStr)
++{
++	if (!inStr)
++		return std::string();
++	const int len = ::WideCharToMultiByte(CP_ACP, 0, inStr, -1, NULL, 0, NULL, NULL);
++	if (len <= 1)
++		return std::string();
++	std::string result(size_t(len), '\0');
++	::WideCharToMultiByte(CP_ACP, 0, inStr, -1, &result[0], len, NULL, NULL);
++	result.resize(size_t(len - 1));
++	return result;
++}
++
+ struct WindowsVersionEntry
+ {
+ 	int major;
+@@ -151,6 +168,23 @@ static std::string getOSName_WMI()
+ 		return retVal;
+ 	}
+ 
++	// Every object the cleanup releases is declared (NULL) before the first
++	// goto: a jump over an initialisation is ill-formed, and left pSvc /
++	// pEnumerator / pClsObj undefined at cleanup
++	IWbemServices *pSvc = NULL;
++	IClientSecurity* pSecurity = NULL;
++	DWORD authnSvc = 0;
++	DWORD authzSvc = 0;
++	LPOLESTR serverPrincName = NULL;
++	DWORD authnLevel = 0;
++	DWORD impLevel = 0;
++	RPC_AUTH_IDENTITY_HANDLE authInfo = NULL;
++	DWORD ifCapabilites = 0;
++	IEnumWbemClassObject* pEnumerator = NULL;
++	IWbemClassObject *pClsObj = NULL;
++	ULONG uReturn = 0;
++	VARIANT vtProp;
++
+ 	// Obtain the initial locator
+ 	IWbemLocator *pLoc = NULL;
+ 	hres = CoCreateInstance(
+@@ -165,7 +199,6 @@ static std::string getOSName_WMI()
+ 	// Connect to the root\cimv2 namespace with
+ 	// the current user and obtain pointer pSvc
+ 	// to make IWbemServices calls.
+-	IWbemServices *pSvc = NULL;
+ 	hres = pLoc->ConnectServer(
+ 			_bstr_t(L"ROOT\\CIMV2"), // Object path of WMI namespace
+ 			NULL,                    // User name. NULL = current user
+@@ -180,21 +213,12 @@ static std::string getOSName_WMI()
+ 		goto cleanup;
+ 	}
+ 
+-	IClientSecurity* pSecurity = NULL;
+ 	hres = pSvc->QueryInterface(IID_IClientSecurity, (LPVOID*)&pSecurity);
+ 	if (FAILED(hres) || !pSecurity) {
+ 		goto cleanup;
+ 	}
+ 
+ 	// Querying the current authentication information
+-	DWORD authnSvc = 0;
+-	DWORD authzSvc = 0;
+-	LPOLESTR serverPrincName = NULL;
+-	DWORD authnLevel = 0;
+-	DWORD impLevel = 0;
+-	RPC_AUTH_IDENTITY_HANDLE authInfo = NULL;
+-	DWORD ifCapabilites = 0;
+-
+ 	hres = pSecurity->QueryBlanket(pSvc,
+ 								&authnSvc,
+ 								&authzSvc,
+@@ -222,10 +246,9 @@ static std::string getOSName_WMI()
+ 	}
+ 
+ 	//Execute Query agianst WMI Object: Win32_OperatingSystem
+-	IEnumWbemClassObject* pEnumerator = NULL;
+ 	hres = pSvc->ExecQuery(
+-		bstr_t("WQL"),
+-		bstr_t("SELECT Caption FROM Win32_OperatingSystem"),
++		bstr_t(L"WQL"),
++		bstr_t(L"SELECT Caption FROM Win32_OperatingSystem"),
+ 		WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+ 		NULL,
+ 		&pEnumerator);
+@@ -234,19 +257,16 @@ static std::string getOSName_WMI()
+ 	}
+ 
+ 	// Get the data from the query -------------------
+-	IWbemClassObject *pClsObj = NULL;
+-	ULONG uReturn = 0;
+ 	hres = pEnumerator->Next(WBEM_INFINITE, 1, &pClsObj, &uReturn);
+ 	if(FAILED(hres) || 0 == uReturn) {
+ 		goto cleanup;
+ 	}
+ 
+ 	// Get the value of the Name property
+-	VARIANT vtProp;
+ 	VariantInit(&vtProp);
+ 	hres = pClsObj->Get(L"Caption", 0, &vtProp, 0, 0);
+ 	if (SUCCEEDED(hres)) {
+-		retVal = _bstr_t(vtProp.bstrVal);
++		retVal = BSTRToString(vtProp.vt == VT_BSTR ? vtProp.bstrVal : NULL);
+ 	}
+ 	VariantClear(&vtProp);
+ 
+diff --git a/ajabase/system/windows/processimpl.cpp b/ajabase/system/windows/processimpl.cpp
+index c83b03f..a7b4f15 100644
+--- a/ajabase/system/windows/processimpl.cpp
++++ b/ajabase/system/windows/processimpl.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "ajabase/system/windows/processimpl.h"
+ #include "ajabase/common/timer.h"
++#include <algorithm>
+ 
+ 
+ // class AJAProcessImpl
+@@ -53,7 +54,7 @@ BOOL CALLBACK findFunc(HWND hWnd, LPARAM lParam)
+ 	TCHAR* pTitle = Title + strlen(Title) - strlen(pTail);
+ 	if(pTitle < Title)
+ 		return TRUE;		// Don't do the compare, because it would overflow
+-	int32_t len = min((int32_t)strlen(pTitle), (int32_t)strlen(pTail));
++	int32_t len = (std::min)((int32_t)strlen(pTitle), (int32_t)strlen(pTail));
+ 	if(!_strnicmp(pTitle, pTail, len))
+ 	{
+ 		hFoundWindow = hWnd;
+diff --git a/ajantv2/src/win/ntv2windriverinterface.cpp b/ajantv2/src/win/ntv2windriverinterface.cpp
+index 61ff061..c0c2eb4 100644
+--- a/ajantv2/src/win/ntv2windriverinterface.cpp
++++ b/ajantv2/src/win/ntv2windriverinterface.cpp
+@@ -178,9 +178,17 @@ bool CNTV2WinDriverInterface::OpenLocalPhysical (const UWord inDeviceIndex)
+ 	string boardStr;
+ 
+ 	{
++#if defined(__MINGW32__)
++		//	DEFINE_GUIDSTRUCT / DEFINE_GUIDNAMED use MSVC's __declspec(uuid) and
++		//	__uuidof: the same GUID, spelled out
++		static const GUID kAjaVideoNtv2Propset =
++			{0x844B39E5, 0xC98E, 0x45A1, {0x84, 0xDE, 0x3B, 0xAF, 0x3F, 0x4F, 0x9F, 0x14}};
++		_GUID_PROPSET = kAjaVideoNtv2Propset;
++#else
+ 		DEFINE_GUIDSTRUCT("844B39E5-C98E-45a1-84DE-3BAF3F4F9F14", AJAVIDEO_NTV2_PROPSET);
+ #define AJAVIDEO_NTV2_PROPSET DEFINE_GUIDNAMED(AJAVIDEO_NTV2_PROPSET)
+ 		_GUID_PROPSET = AJAVIDEO_NTV2_PROPSET;
++#endif
+ 	}
+ 
+ 	REFGUID refguid = _GUID_PROPSET;

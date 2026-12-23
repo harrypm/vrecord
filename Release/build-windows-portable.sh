@@ -2,7 +2,8 @@
 # Assemble a self-contained Windows portable package for vrecord.
 # Expects prior builds under VRECORD_BUILD (default: $HOME/vrecord-build):
 #   ffmpeg-install/, gtkdialog-install/, xmlstarlet-install/,
-#   decklink-include/, mediainfo-cli/, mkvtoolnix/, dejavu fonts, cowsay/
+#   decklink-include/, aja/ (libajantv2), mediainfo-cli/, mkvtoolnix/,
+#   dejavu fonts, cowsay/
 #
 # Output: Release/artifacts/vrecord_windows_<VERSION>/ (combined, development)
 #   plus the release packages vrecord-qt6_windows_<VERSION>/ and
@@ -42,6 +43,7 @@ if [[ -f "$ROOT/qt6/CMakeLists.txt" ]] && command -v cmake >/dev/null 2>&1 ; the
   cmake -S "$ROOT/qt6" -B "$QT_BUILD_DIR" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DDECKLINK_INCLUDE_DIR="$BUILD_DIR/decklink-include" \
+    -Dajantv2_DIR="$BUILD_DIR/aja/lib/cmake/ajantv2" \
     -DVRECORD_UPDATE_REPO="${VRECORD_UPDATE_REPO:-harrypm/vrecord}"
   cmake --build "$QT_BUILD_DIR" --config Release
   if [[ -f "$QT_BUILD_DIR/VrecordQt6.exe" ]]; then
@@ -49,6 +51,13 @@ if [[ -f "$ROOT/qt6/CMakeLists.txt" ]] && command -v cmake >/dev/null 2>&1 ; the
     if [[ -f "$QT_BUILD_DIR/vsignal.exe" ]]; then
       cp -f "$QT_BUILD_DIR/vsignal.exe" "$PKG/"
     fi
+    # the AJA capture helper (libajantv2 linked in, static): beside the
+    # other capture tools in bin/, for the window and the backend alike
+    if [[ ! -f "$QT_BUILD_DIR/vrecord-aja.exe" ]]; then
+      echo "ERROR: vrecord-aja.exe was not built - libajantv2 missing from $BUILD_DIR/aja (Release/ci/windows-build-deps.sh)" >&2
+      exit 1
+    fi
+    cp -f "$QT_BUILD_DIR/vrecord-aja.exe" "$PKG/bin/"
     if command -v windeployqt6.exe >/dev/null 2>&1 ; then
       windeployqt6.exe --no-compiler-runtime --dir "$PKG" "$PKG/VrecordQt6.exe" >/dev/null 2>&1 || true
     elif command -v windeployqt.exe >/dev/null 2>&1 ; then

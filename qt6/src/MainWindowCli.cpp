@@ -307,6 +307,11 @@ QList<MainWindow::CliSetting> MainWindow::cliSettings() const {
         {QStringLiteral("UVC_FPS_CHOICE"), m_uvcRateCombo},
         {QStringLiteral("UVC_SCAN_CHOICE"), m_uvcScanCombo},
         {QStringLiteral("UVC_RECORD_CHOICE"), m_uvcRecordCombo},
+        {QStringLiteral("AJA_DEVICE_CHOICE"), m_ajaCardCombo},
+        {QStringLiteral("AJA_VIDEO_INPUT_CHOICE"), m_ajaVideoInputCombo},
+        {QStringLiteral("AJA_AUDIO_INPUT_CHOICE"), m_ajaAudioInputCombo},
+        {QStringLiteral("AJA_NTSC_SETUP_CHOICE"), m_ajaSetupCombo},
+        {QStringLiteral("AJA_COMPONENT_LEVELS_CHOICE"), m_ajaComponentCombo},
         {QStringLiteral("TEST_SIGNAL_OUTPUT_CHOICE"), m_testSignalOutputCheck},
         {QStringLiteral("MEDIA_ID_TYPE"), m_mediaIdTypeEdit},
         {QStringLiteral("WEBVTT_EXTRA"), m_webVttExtraEdit},
@@ -379,6 +384,9 @@ bool MainWindow::cliApply(const QString& key, const QString& value, QString* err
     const CliSetting setting = *found;
     if (key == QLatin1String("AUDIO_DEV_CHOICE") && !m_audioListed) {
         refreshAudioDevices();   // as opening the Audio tab does
+    }
+    if (key == QLatin1String("AJA_DEVICE_CHOICE") && !m_ajaListed) {
+        refreshAjaDevices();     // as opening the AJA tab does
     }
     const int activityBefore = m_activityText ? m_activityText->blockCount() : 0;
     QString expected = value;
@@ -495,6 +503,7 @@ const CommandHelp kCommands[] = {
     {"summary", "summary", "the Summary and Validation panels"},
     {"devices", "devices", "Refresh Devices: the DeckLink devices"},
     {"uvc-devices", "uvc-devices", "the UVC capture devices and the chosen one's modes"},
+    {"aja-devices", "aja-devices", "the AJA cards (inputs, audio, driver) and what the chosen input carries"},
     {"audio-devices", "audio-devices", "the Audio tab's devices (audio-only input)"},
     {"uvc-controls", "uvc-controls [NAME=VALUE...]", "the UVC device's controls: list, or set by name"},
     {"uvc-reset", "uvc-reset", "UVC device controls to their defaults"},
@@ -542,10 +551,11 @@ QStringList MainWindow::cliParityProblems() {
         bound.insert(radio);
     }
     // every key the GUI writes to the config is settable (the names of the
-    // chosen UVC devices and the file-play auto flag follow other controls,
-    // and STANDARD_ENFORCE_CHOICE is the Standard being Auto or picked by hand)
-    const QSet<QString> derived{QStringLiteral("UVC_VIDEO_DEVICE_NAME"), QStringLiteral("UVC_AUDIO_DEVICE_NAME"), QStringLiteral("FILEPLAY_AUTO_CHOICE"),
-                                QStringLiteral("STANDARD_ENFORCE_CHOICE")};
+    // chosen UVC devices and AJA card and the file-play auto flag follow
+    // other controls, and STANDARD_ENFORCE_CHOICE is the Standard being Auto
+    // or picked by hand)
+    const QSet<QString> derived{QStringLiteral("UVC_VIDEO_DEVICE_NAME"), QStringLiteral("UVC_AUDIO_DEVICE_NAME"), QStringLiteral("AJA_DEVICE_NAME"),
+                                QStringLiteral("FILEPLAY_AUTO_CHOICE"), QStringLiteral("STANDARD_ENFORCE_CHOICE")};
     VrecordConfig saved = m_config;
     m_config.values.clear();
     const bool loaded = m_configLoaded;
@@ -1063,6 +1073,33 @@ int MainWindow::cliCommand(const QStringList& command, QJsonObject* step) {
             out(QStringLiteral("  mode: %1 %2 %3-%4 fps").arg(mode.format, mode.size()).arg(mode.minFps).arg(mode.maxFps));
         }
         step->insert(QStringLiteral("video"), video);
+        return finish(0);
+    }
+    if (name == QLatin1String("aja-devices")) {
+        refreshAjaDevices();
+        QJsonArray cards;
+        for (const Aja::Card& card : m_ajaCards) {
+            out(QStringLiteral("  %1 = %2%3").arg(card.spec, card.name, card.serial.isEmpty() ? QString() : QStringLiteral(", serial %1").arg(card.serial)));
+            out(QStringLiteral("    driver:        %1").arg(card.driver));
+            out(QStringLiteral("    video inputs:  %1").arg(Aja::describeInputs(card.inputs)));
+            out(QStringLiteral("    audio inputs:  %1").arg(card.audio.join(QStringLiteral(", "))));
+            out(QStringLiteral("    channels:      up to %1").arg(card.maxChannels));
+            out(QStringLiteral("    capture:       %1").arg(card.canCapture ? QStringLiteral("yes") : QStringLiteral("no")));
+            cards.append(card.spec);
+        }
+        if (m_ajaCards.isEmpty()) {
+            out(QStringLiteral("  no AJA cards"));
+        }
+        step->insert(QStringLiteral("cards"), cards);
+        // what the chosen card's input carries now
+        syncConfigFromUi();
+        if (!m_config.value(QStringLiteral("AJA_DEVICE_CHOICE")).isEmpty()) {
+            QString error;
+            const QString state = m_backend.detectAjaInput(m_config, &error);
+            out(QStringLiteral("  input %1 of %2: %3").arg(m_ajaVideoInputCombo->currentText(), m_ajaCardCombo->currentText(),
+                                                          state.isEmpty() ? error : state));
+            step->insert(QStringLiteral("input"), state);
+        }
         return finish(0);
     }
     if (name == QLatin1String("scope-settings")) {

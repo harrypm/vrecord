@@ -25,6 +25,27 @@ inline QStringList audioInputs() {
             QStringLiteral("Analog (XLR)"), QStringLiteral("Analog (RCA)"), QStringLiteral("Microphone")};
 }
 
+// AJA cards (DEVICE_INPUT_CHOICE 4): vrecord's AJA_VIDEO_INPUT_OPTIONS,
+// AJA_AUDIO_INPUT_OPTIONS, AJA_NTSC_SETUP_OPTIONS, AJA_COMPONENT_LEVELS_OPTIONS
+inline QStringList ajaVideoInputs() {
+    return {QStringLiteral("SDI 1"), QStringLiteral("SDI 2"), QStringLiteral("SDI 3"), QStringLiteral("SDI 4"),
+            QStringLiteral("SDI 5"), QStringLiteral("SDI 6"), QStringLiteral("SDI 7"), QStringLiteral("SDI 8"),
+            QStringLiteral("HDMI 1"), QStringLiteral("HDMI 2"), QStringLiteral("HDMI 3"), QStringLiteral("HDMI 4"),
+            QStringLiteral("Composite"), QStringLiteral("S-Video"), QStringLiteral("Component")};
+}
+
+inline QStringList ajaAudioInputs() {
+    return {QStringLiteral("Auto"), QStringLiteral("Embedded"), QStringLiteral("HDMI"), QStringLiteral("AES/EBU"), QStringLiteral("Analog")};
+}
+
+inline QStringList ajaNtscSetups() {
+    return {QStringLiteral("7.5 IRE (US)"), QStringLiteral("0 IRE (Japan)")};
+}
+
+inline QStringList ajaComponentLevels() {
+    return {QStringLiteral("SMPTE"), QStringLiteral("Betacam")};
+}
+
 inline QStringList containers() {
     return {QStringLiteral("QuickTime"), QStringLiteral("Matroska"), QStringLiteral("AVI"), QStringLiteral("MXF"), QStringLiteral("MP4")};
 }

@@ -164,10 +164,38 @@ add_executable(VrecordOutputTest
 target_include_directories(VrecordOutputTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(VrecordOutputTest PRIVATE Qt6::Core Qt6::Gui decklink_dispatch)
 
+# ---------------------------------------------------------------- AJA capture
+# vrecord-aja: capture from AJA cards through libajantv2 (AJA's NTV2 SDK,
+# MIT), which the deps scripts build into <deps>/aja: configure with
+# -Dajantv2_DIR=<deps>/aja/lib/cmake/ajantv2. The release packages need it
+# (their scripts fail without vrecord-aja); a local build without it just
+# has no AJA input.
+option(VRECORD_AJA "Build vrecord-aja, the AJA capture helper (needs libajantv2)" ON)
+if(VRECORD_AJA)
+  find_package(ajantv2 CONFIG QUIET)
+endif()
+if(VRECORD_AJA AND ajantv2_FOUND)
+  add_executable(vrecord-aja aja/vrecord-aja.cpp)
+  # libajantv2's headers are written for C++11..17; no Qt in it (no moc)
+  set_target_properties(vrecord-aja PROPERTIES CXX_STANDARD 17 AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+  target_link_libraries(vrecord-aja PRIVATE AJA::ajantv2)
+  if(WIN32)
+    # MinGW: the SDK's COM / WMI calls; one self-contained .exe
+    target_link_libraries(vrecord-aja PRIVATE ole32 oleaut32 uuid)
+    target_link_options(vrecord-aja PRIVATE -static)
+  endif()
+  message(STATUS "AJA capture helper: vrecord-aja (libajantv2 from ${ajantv2_DIR})")
+else()
+  message(STATUS "AJA capture helper: not built (libajantv2 not found - set ajantv2_DIR)")
+endif()
+
 # ---------------------------------------------------------------- install
 include(GNUInstallDirs)
 if(APPLE)
   install(TARGETS VrecordQt6 BUNDLE DESTINATION .)
 elseif(NOT WIN32)
   install(TARGETS VrecordQt6 vsignal RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+if(TARGET vrecord-aja AND NOT WIN32)
+  install(TARGETS vrecord-aja RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()

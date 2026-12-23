@@ -2,7 +2,8 @@
 # Builds the self-contained Linux packages of the Qt6 frontend:
 #   artifacts/vrecord-qt6_<ver>_linux_x86_64.AppImage   portable, runs anywhere
 #   artifacts/vrecord-qt6_<ver>_linux_amd64.deb         installs to /opt/vrecord-qt6
-# Both carry the same tree: VrecordQt6 + vsignal, the vrecord bash backend
+# Both carry the same tree: VrecordQt6 + vsignal + vrecord-aja (AJA capture),
+# the vrecord bash backend
 # and Resources, the runtime tools (ffmpeg-ma, gtkdialog, mediaconch, ...)
 # with their libraries, and Qt itself with its plugins. Nothing comes from
 # Homebrew, the distribution's Qt or the GTK vrecord package at run time:
@@ -10,7 +11,8 @@
 # distribution: Ubuntu 22.04 -> glibc 2.35 -> Ubuntu 22.04+, Mint 21+,
 # Debian 12+).
 #
-# Needs: QT6_BUILD = the CMake build folder of qt6/ (VrecordQt6, vsignal),
+# Needs: QT6_BUILD = the CMake build folder of qt6/ (VrecordQt6, vsignal,
+#                    vrecord-aja),
 #        QMAKE     = the qmake of the Qt it was built with (default: qmake6 /
 #                    qmake on PATH), patchelf, curl, and ALL the runtime tools
 #                    first on PATH: Release/build-linux-deps.sh's bin/ (a missing
@@ -52,6 +54,9 @@ export APPIMAGE_EXTRACT_AND_RUN=1
 # --- the frontend ---
 cp "$QT6_BUILD/VrecordQt6" "$APPDIR/usr/bin/"
 [ -x "$QT6_BUILD/vsignal" ] && cp "$QT6_BUILD/vsignal" "$APPDIR/usr/bin/"
+# the AJA capture helper (libajantv2 linked in): the packages are complete
+[ -x "$QT6_BUILD/vrecord-aja" ] || { echo "ERROR: $QT6_BUILD has no vrecord-aja - configure qt6/ with -Dajantv2_DIR (build-linux-deps.sh's aja/)" >&2; exit 1; }
+cp "$QT6_BUILD/vrecord-aja" "$APPDIR/usr/bin/"
 
 # --- icon + desktop entry ---
 # a 256 px PNG when rsvg-convert is there (librsvg2-bin), else the SVG itself
@@ -82,6 +87,7 @@ EOF
 # --- Qt: libraries, plugins (platforms, imageformats, tls, ...) and qt.conf ---
 DEPLOY_ARGS=(--appdir "$APPDIR" -e "$APPDIR/usr/bin/VrecordQt6" -d "$DESKTOP" -i "$ICON" --plugin qt)
 [ -x "$APPDIR/usr/bin/vsignal" ] && DEPLOY_ARGS+=(-e "$APPDIR/usr/bin/vsignal")
+DEPLOY_ARGS+=(-e "$APPDIR/usr/bin/vrecord-aja")
 # beside xcb: Wayland sessions, when this Qt has the plugin (else Qt uses
 # xcb / XWayland), and offscreen (headless runs: --self-test, --screenshots)
 QT_PLUGINS_DIR="$("$QMAKE" -query QT_INSTALL_PLUGINS)"
@@ -177,9 +183,10 @@ Description: Qt6 frontend for vrecord (self-contained)
  playout and test signals, level meters and RS-422 deck control.
  .
  Self-contained in /opt/vrecord-qt6: the vrecord backend, ffmpeg-ma
- (with DeckLink support), gtkdialog, mediaconch, dvrescue and the other
- tools, and Qt. Capturing from a DeckLink card needs Blackmagic Desktop
- Video (the driver).
+ (with DeckLink support), vrecord-aja (for AJA cards), gtkdialog,
+ mediaconch, dvrescue and the other tools, and Qt. Capturing from a
+ DeckLink card needs Blackmagic Desktop Video (the driver); capturing
+ from an AJA card needs AJA's ajantv2 driver.
 Homepage: https://github.com/harrypm/vrecord
 EOF
     OUT="$ARTIFACTS/vrecord-qt6_${VERSION}_linux_${DEB_ARCH}.deb"

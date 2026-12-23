@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AjaCards.h"
 #include "FrameFeed.h"
 #include "UvcCapture.h"
 #include "VideoModes.h"
@@ -129,6 +130,16 @@ public:
     int gvusb2DirectCount() const;
     QString ffmpegDeviceList() const;   // ffmpeg -devices
     static Uvc::Settings uvcSettings(const VrecordConfig& config);
+    // AJA cards (DEVICE_INPUT_CHOICE 4): vrecord-aja, empty when not found
+    QString ajaHelperPath() const;
+    // the cards the helper sees (with VRECORD_AJA_SIMULATE=1 also its
+    // simulated card, "sim"); *sdk: the NTV2 SDK it was built with
+    bool listAjaCards(QList<Aja::Card>* cards, QString* sdk = nullptr, QString* errorMessage = nullptr) const;
+    // the chosen AJA input's standard: a vrecord code ("ntsc", "Hi59"),
+    // "none" or "unsupported"; empty when it could not be read (*errorMessage
+    // says why). While the AJA preview runs on that card: what its capture
+    // last reported, so the card is not opened twice
+    QString detectAjaInput(const VrecordConfig& config, QString* errorMessage = nullptr) const;
     bool stopVideoPreview();
     bool isVideoPreviewActive() const;
     // the running preview has shown a frame (one (re)starting has not yet)
@@ -206,6 +217,9 @@ private:
     QString ffmpegPath() const;
     QString ffprobePath() const;
     bool startUvcPreview(const VrecordConfig& config, QString* errorMessage);
+    bool startAjaPreview(const VrecordConfig& config, QString* errorMessage);
+    // a line of the AJA preview's helper messages ("vrecord-aja: input Hi59")
+    void readAjaMessage(FrameFeed* feed, const QString& line);
     bool startDetachedProgramWithLog(const QString& program, const QStringList& arguments, const QString& logPath, qint64* pid, QString* errorMessage) const;
     QString testSignalPidPath() const;
     QString testSignalLogPath() const;
@@ -254,6 +268,10 @@ private:
     QString m_lastReportedInputMode;
     bool m_previewEnforced = false;   // STANDARD_ENFORCE_CHOICE: no autodetect / relaunch
     bool m_previewUvc = false;        // the preview reads a UVC device, not the card
+    bool m_previewAja = false;        // the preview reads an AJA card (vrecord-aja), not a DeckLink card
+    QString m_ajaInputState;          // the AJA preview's input as its helper reports it: a code, none, unsupported
+    bool m_ajaSignalMissing = false;  // the AJA preview reported "input none" (inputSignalPresent(false) sent)
+    QString m_ajaError;               // the AJA preview helper's last error line
     bool m_previewFollowsFormat = false;   // isPreviewFollowingFormat()
     QString m_scopeUrl;                    // setScopeOutput()
     // the scopes' feed output for a source of this raster (announced with

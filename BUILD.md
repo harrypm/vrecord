@@ -41,7 +41,7 @@ pacman -S --needed $(printf 'mingw-w64-ucrt-x86_64-%s ' toolchain cmake ninja pk
 VRECORD_BUILD=$HOME/vrecord-build bash Release/ci/windows-build-deps.sh
 ```
 
-This builds everything the package bundles from pinned, checksummed sources: ffmpeg-ma with DeckLink, drawtext, libopus and libopenjpeg; gtkdialog with Vrecord's Windows patch; xmlstarlet; deckcontrol; MediaInfo; MediaConch; DVRescue; mpv; MKVToolNix; fonts and cowsay. Steps whose output already exists are skipped. The DeckLink SDK headers are needed for ffmpeg-ma and deckcontrol.
+This builds everything the package bundles from pinned, checksummed sources: ffmpeg-ma with DeckLink, drawtext, libopus and libopenjpeg; gtkdialog with Vrecord's Windows patch; xmlstarlet; deckcontrol; MediaInfo; MediaConch; DVRescue; mpv; MKVToolNix; libajantv2 (AJA's SDK, for vrecord-aja); fonts and cowsay. Steps whose output already exists are skipped. The DeckLink SDK headers are needed for ffmpeg-ma and deckcontrol.
 
 ### 3. Packages
 
@@ -128,6 +128,7 @@ Every tool in the Qt6 packages is vendored: `Release/build-linux-deps.sh` builds
 | cowsay | 3.8.4 | built |
 | timecodexml2webvtt | 0.2 | built |
 | mkvmerge, mkvinfo, mkvextract, mkvpropedit | MKVToolNix 103.0 | upstream AppImage, unpacked with only the libraries the four tools load |
+| libajantv2 (for vrecord-aja) | AJA NTV2 SDK 18.0.0 (`ntv2_18_0_0`, MIT) | built, static, into `aja/` (see [AJA cards](#aja-cards-vrecord-aja)) |
 
 ### GTK
 
@@ -147,6 +148,24 @@ ARCH=arm64 ./Release/build-mac-app.sh    # -> Release/artifacts/vrecord-gtk_<ver
 ```
 
 gtkdialog, MKVToolNix and dvrescue have no arm64 builds, so every macOS package uses their x86_64 versions, which run under Rosetta 2 on Apple silicon. Signing needs `MACOS_CODESIGN_IDENTITY` (CI builds are unsigned).
+
+## AJA cards (vrecord-aja)
+
+AJA cards (Input Mode AJA, the AJA tab) are captured through `vrecord-aja`, a helper in `qt6/aja/` built on AJA's open-source NTV2 SDK, [libajantv2](https://github.com/aja-video/libajantv2). It writes one live Matroska stream (picture, audio, start timecode) that ffmpeg-ma reads from a pipe, as the GV-USB2 helper does. The same SDK release is used on every platform:
+
+| Platform | libajantv2 is built by | Notes |
+|---|---|---|
+| Windows | `Release/ci/windows-build-deps.sh`, into `$VRECORD_BUILD/aja/` | MinGW-w64 build fixes in `Release/vendor/libajantv2/0001-mingw-w64-build.patch`; static (`-DBUILD_SHARED_LIBS=OFF`), so `vrecord-aja.exe` loads only system DLLs. |
+| macOS | `Release/build-ffmpeg-macos.sh`, into `aja/` of its output folder | |
+| Linux | `Release/build-linux-deps.sh`, into `~/vrecord-build/linux-deps/aja/` | needs `libudev-dev` (the SDK lists udev among its link libraries) |
+
+Each deps script pins the release tarball by sha256 and checks the built version at the end. The SDK's demos, tools, tests and kernel driver are not built.
+
+`vrecord-aja` is built with the Qt6 frontend: configure `qt6/` with `-Dajantv2_DIR=<aja>/lib/cmake/ajantv2` (the build scripts and CI do). A development build without the SDK simply has no `vrecord-aja` (CMake says so), and `-DVRECORD_AJA=OFF` leaves it out. The packages carry it beside the other tools: `bin\vrecord-aja.exe` (Windows), `Contents/MacOS/vrecord-aja` (macOS), `usr/bin/vrecord-aja` (Linux AppImage and `.deb`). The package scripts stop when it is missing. A development build finds it beside VrecordQt6 in `qt6/build` (on macOS beside `VrecordQt6.app`), for the AJA tab and the shell backend alike, so a checkout needs no PATH change for it.
+
+The AJA driver is not bundled, as the Blackmagic driver is not: users install AJA's driver (see the [README](README.md)).
+
+Testing needs no card: `VRECORD_AJA_SIMULATE=1` adds the helper's simulated card (`sim`). The self-test lists it, reads its input and captures from it on every platform, from a checkout as from a package. The Linux and Windows package tests also record from it through the command line (`qt6/CLI.md`, *Testing without hardware*).
 
 ## Continuous integration
 

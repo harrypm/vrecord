@@ -30,6 +30,10 @@ QString findTool(const QString& packageRoot, const QStringList& baseNames);
 QString findTool(const QString& packageRoot, const QString& baseName);
 // findTool, or the expected <root>/bin path when missing (for messages)
 QString toolPath(const QString& packageRoot, const QString& baseName);
+// a program built with this one (vrecord-aja) beside it, where a build of
+// qt6/ leaves it (in a macOS build: beside VrecordQt6.app); empty if not
+// there. The packages put such programs among the tools (findTool first)
+QString besideProgram(const QString& baseName);
 // the backend's Resources folder (vrecord_functions, logos ...): beside the
 // script, or share/vrecord/Resources of its prefix; empty if neither exists
 QString resourcesDir(const QString& packageRoot);

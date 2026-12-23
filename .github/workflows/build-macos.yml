@@ -177,10 +177,14 @@ jobs:
           # the DeckLink SDK headers Release_Mac.sh clones (again if it stopped early)
           [ -f Release/decklink-sdk-headers/DeckLinkSDK/Mac/include/DeckLinkAPI.h ] \
             || git clone --depth 1 https://github.com/MediaArea/decklink-sdk-headers.git Release/decklink-sdk-headers
+          # libajantv2 (AJA's SDK) for vrecord-aja: build-ffmpeg-macos.sh's aja/
+          AJA_CMAKE="$HOME/vrecord-build/ffmpeg-ma-macos/aja/lib/cmake/ajantv2"
           cmake -S qt6 -B qt6/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR:-$(brew --prefix qtbase)}" \
-            -DDECKLINK_SDK="$PWD/Release/decklink-sdk-headers/DeckLinkSDK/Mac/include"
+            -DDECKLINK_SDK="$PWD/Release/decklink-sdk-headers/DeckLinkSDK/Mac/include" \
+            -Dajantv2_DIR="$AJA_CMAKE"
           cmake --build qt6/build
+          test -x qt6/build/vrecord-aja || { echo "::error::vrecord-aja was not built (libajantv2 in $AJA_CMAKE?)" ; exit 1 ; }
           # the GUI's own checks, offscreen, against this checkout as the package
           # (the card checks SKIP: no DeckLink on a runner)
           export QT_QPA_PLATFORM=offscreen VRECORD_SELFTEST_ALLOW_NO_HARDWARE=1 VRECORD_PACKAGE_ROOT="$PWD"

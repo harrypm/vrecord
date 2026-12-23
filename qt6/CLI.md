@@ -50,13 +50,14 @@ The exit code is 0 when every step passed and 1 otherwise. Options are parsed be
 | `summary` | Summary and Validation panels | Fails when validation reports an error. |
 | `devices` | Refresh Devices | DeckLink devices, with what each card has: video inputs and outputs, audio inputs, the modes it can capture, and the card's own input status (signal locked, detected mode, what is using it). The GUI offers exactly these inputs and modes. |
 | `uvc-devices` | UVC tab refresh | Devices and the chosen device's modes. |
+| `aja-devices` | AJA tab refresh | The AJA cards vrecord-aja sees, with each card's serial number, driver, video inputs, audio inputs and channel count, then what the chosen card's video input carries now (a standard, `none` or `unsupported`). With `VRECORD_AJA_SIMULATE=1` the helper's simulated card (`sim`) is listed too. |
 | `audio-devices` | Audio tab refresh | The audio-only input's devices (DirectShow, AVFoundation or ALSA), plus `Blackmagic`, the DeckLink card's own audio. |
 | `uvc-controls [NAME=VALUE...]` | UVC device controls | List, or set by name (`brightness=140`, `input=Composite`, `standard=NTSC-M`). The GV-USB2 direct (macOS, `gvusb2:video`): `input=S-Video`, the picture controls and the signal line; its standard follows the UVC size and rate. |
 | `uvc-reset` | Defaults | |
 | `record [SECONDS]` | Record | Records for SECONDS (or the configured recording time), then checks the result. With Input Mode Audio it checks a WAV / FLAC with no video, the codec and bit depth, sample rate and channels. |
 | `passthrough SECONDS` | Passthrough | Stopped after SECONDS, as closing its window does. |
 | `audio-check SECONDS` | Audio Check | Same. |
-| `preview SECONDS` | Start Preview | Fails when no frame arrives, or when the DeckLink card reports no signal on its input (the GUI shows NO INPUT SIGNAL over the pane). With no frames it prints the preview's last status (why it did not start). |
+| `preview SECONDS` | Start Preview | Fails when no frame arrives, or when the card (DeckLink or AJA) reports no signal on its input (the GUI shows NO INPUT SIGNAL over the pane). With no frames it prints the preview's last status (why it did not start). |
 | `scopes SECONDS` | Scopes tab | The preview with the scopes' feed (Scopes on) for SECONDS: fails when no scope frame arrives. Prints the last frame's raster, line standard and Y / Cb / Cr ranges (10-bit codes), and saves one image of each scope (`scope-waveform.png`, `scope-vectorscope.png`, `scope-parade.png`) in the recording folder. |
 | `scope-settings [NAME=VALUE...]` | Scopes tab, its pop-outs, the group window | List, or set by name: `enabled=on`, `group=open`, `group.layout=quad`, and per panel (`mini`, `group1`-`group4`) `PANEL.type=vectorscope`, `PANEL.popped=on` and each scope's settings (`mini.wfmUnits=mv`, `group2.vecGraticule=both`, `group3.paradeChannel=g` ...). |
 | `play-file [FILE] [SECONDS]` | Play File to Output | |
@@ -76,6 +77,8 @@ The exit code is 0 when every step passed and 1 otherwise. Options are parsed be
 | `parity` | | GUI controls without a command-line name. |
 
 Settings outside the backend's config file have their own names: `UVC_FOLLOW_SIGNAL`, `DECK_CONTROL`, `UPDATE_MODE`. `DURATION` takes `H:M:S` or seconds.
+
+`DEVICE_INPUT_CHOICE=4` is Input Mode AJA. `AJA_DEVICE_CHOICE` takes a card from `aja-devices` (its serial number, or `sim`), and the AJA tab's other choices are `AJA_VIDEO_INPUT_CHOICE`, `AJA_AUDIO_INPUT_CHOICE`, `AJA_NTSC_SETUP_CHOICE` and `AJA_COMPONENT_LEVELS_CHOICE`. A video input or audio source the chosen card does not have is refused, as the GUI greys it out.
 
 `STANDARD_CHOICE` takes `Auto` or a standard. With `Auto` the Standard follows the mode the card locks on its input, and is held from the moment a session starts until it ends. A standard given by name is captured as it is. `summary` shows the standard in use.
 
@@ -130,6 +133,20 @@ VrecordQt6 --cli --set ID=tape042 --set MISRC_STOP_LINK_CHOICE=true \
 ```
 
 The step then reports the duration check as failed (the recording ended before its time); the activity log (`--verbose`) shows `MISRC GUI link: misrc-gui stopped (level) - stopping the recording`.
+
+## Testing without hardware
+
+- `--test-signal` records the backend's built-in test signal in place of a capture device.
+- `VRECORD_AJA_SIMULATE=1` adds vrecord-aja's simulated AJA card (`sim`): colour bars with a moving block, a 440 / 880 Hz tone and a running timecode, in the Standard asked for. `VRECORD_AJA_SIM_STANDARD` sets what its input carries (a code such as `pal` or `Hi59`, or `none` for no signal). `VRECORD_AJA_SIM_STANDARD_FILE` names a file it reads again every second, so a test can change the input while it runs. Preview, Record, Passthrough and Audio Check run as for a real card:
+
+```
+VRECORD_AJA_SIMULATE=1 VrecordQt6 --cli --scratch --set DEVICE_INPUT_CHOICE=4 --set AJA_DEVICE_CHOICE=sim aja-devices \; preview 3 \; record 5
+```
+
+That is the Linux and macOS form: the variable goes before the program. On macOS the program is `"vrecord Qt6.app/Contents/MacOS/VrecordQt6"`. On Windows, set the variable in the console first, then run `VrecordQt6.exe` from the package folder:
+
+- Command Prompt: `set VRECORD_AJA_SIMULATE=1`, then the same arguments with a bare `;` between the commands.
+- PowerShell: `$env:VRECORD_AJA_SIMULATE = "1"`, then the same arguments with `';'` between the commands.
 
 ## MISRC GUI stop link
 

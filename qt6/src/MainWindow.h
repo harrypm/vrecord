@@ -67,6 +67,9 @@ private slots:
     void refreshDeckLinkDevices();
     // UVC tab: the system's capture devices, and the chosen device's modes
     void refreshUvcDevices();
+    // AJA tab: the AJA cards vrecord-aja sees, and the chosen card's inputs
+    void refreshAjaDevices();
+    void updateAjaChoices();
     void refreshUvcModes();
     // Audio tab: the system's audio capture devices (+ the DeckLink card)
     void refreshAudioDevices();
@@ -254,6 +257,15 @@ private:
     QList<Uvc::Mode> m_uvcModes;
     QString m_uvcModesDevice;                 // the device m_uvcModes belong to
     bool m_uvcListed = false;                 // devices enumerated once
+    // AJA tab (Input Mode AJA)
+    QComboBox* m_ajaCardCombo = nullptr;         // text: name, data: AJA_DEVICE_CHOICE (what --device takes)
+    QComboBox* m_ajaVideoInputCombo = nullptr;   // AJA_VIDEO_INPUT_CHOICE
+    QComboBox* m_ajaAudioInputCombo = nullptr;   // AJA_AUDIO_INPUT_CHOICE
+    QComboBox* m_ajaSetupCombo = nullptr;        // AJA_NTSC_SETUP_CHOICE
+    QComboBox* m_ajaComponentCombo = nullptr;    // AJA_COMPONENT_LEVELS_CHOICE
+    QLabel* m_ajaDetailsLabel = nullptr;         // the chosen card: model, serial, driver, inputs
+    QList<Aja::Card> m_ajaCards;
+    bool m_ajaListed = false;                    // cards enumerated once
     QComboBox* m_waveformScaleCombo = nullptr;
     QComboBox* m_signalViewCombo = nullptr;
     QComboBox* m_signalIntCombo = nullptr;

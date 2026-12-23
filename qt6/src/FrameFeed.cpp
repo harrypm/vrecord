@@ -192,22 +192,34 @@ void FrameFeed::appendStderr(const QByteArray& data) {
 }
 
 // a source process's messages: whole lines into the tail (the reason an
-// attempt ended can be one of them) and the feed log - not through the
-// ffmpeg parser, whose partial line they would split
-void FrameFeed::appendSourceMessages(const QByteArray& data) {
-    if (data.isEmpty()) {
+// attempt ended can be one of them), the feed log and sourceMessage - not
+// through the ffmpeg parser, whose partial line they would split. A line
+// can arrive in pieces: the rest waits for its newline (or the flush when
+// the source has ended)
+void FrameFeed::appendSourceMessages(const QByteArray& data, bool flush) {
+    m_sourceLine.append(data);
+    const qsizetype end = m_sourceLine.lastIndexOf('\n');
+    QByteArray complete;
+    if (end >= 0) {
+        complete = m_sourceLine.left(end + 1);
+        m_sourceLine.remove(0, end + 1);
+    }
+    if (flush && !m_sourceLine.isEmpty()) {
+        complete.append(m_sourceLine).append('\n');
+        m_sourceLine.clear();
+    }
+    if (complete.isEmpty()) {
         return;
     }
-    for (const QByteArray& line : data.split('\n')) {
-        if (!line.trimmed().isEmpty()) {
-            log(QStringLiteral("  %1").arg(QString::fromUtf8(line.trimmed())));
+    for (const QByteArray& line : complete.split('\n')) {
+        const QByteArray text = line.trimmed();
+        if (!text.isEmpty()) {
+            log(QStringLiteral("  %1").arg(QString::fromUtf8(text)));
+            emit sourceMessage(QString::fromUtf8(text));
         }
     }
     QMutexLocker lock(&m_mutex);
-    m_stderrTail.append(data);
-    if (!data.endsWith('\n')) {
-        m_stderrTail.append('\n');
-    }
+    m_stderrTail.append(complete);
     if (m_stderrTail.size() > 16384) {
         m_stderrTail = m_stderrTail.right(16384);
     }
@@ -260,6 +272,7 @@ void FrameFeed::run() {
         m_delayQueue.clear();
         m_outputSection = false;
         m_rasterReported = false;
+        m_sourceLine.clear();
 
         QProcess process;
         Platform::prepareChild(&process);
@@ -354,13 +367,15 @@ void FrameFeed::run() {
         if (piped) {
             // the source first: it ends by itself once ffmpeg is gone, but
             // only at its next write. Asked to stop, it lets the device go
-            // cleanly (SIGTERM); killed after a second if it does not
+            // cleanly (SIGTERM; on Windows the WM_CLOSE that terminate()
+            // posts, which vrecord-aja watches for); killed after a second
+            // if it does not
             source.terminate();
             if (!source.waitForFinished(1000)) {
                 source.kill();
                 source.waitForFinished(1000);
             }
-            appendSourceMessages(source.readAllStandardError());
+            appendSourceMessages(source.readAllStandardError(), true);
         }
         if (m_stopRequested) {
             log(QStringLiteral("[%1] stopped after %2 frames").arg(attempt.label).arg(m_framesReceived.load()));

@@ -361,7 +361,10 @@ MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
     connect(&m_backend, &BackendController::outputFrame, m_outputView, &VideoView::setFrame);
     connect(&m_backend, &BackendController::inputSignalPresent, this, [this](bool present) {
         // what the card says about its input, not a guess from the picture
-        const QString where = QStringLiteral("%1, %2 input").arg(m_deckLinkCombo->currentText(), m_videoInputCombo->currentText());
+        const QRadioButton* ajaRadio = m_inputChoiceRadios.value(QStringLiteral("4"));
+        const QString where = ajaRadio && ajaRadio->isChecked()
+            ? QStringLiteral("%1, %2 input").arg(m_ajaCardCombo->currentText(), m_ajaVideoInputCombo->currentText())
+            : QStringLiteral("%1, %2 input").arg(m_deckLinkCombo->currentText(), m_videoInputCombo->currentText());
         m_inputSignalMissing = !present;
         if (present) {
             m_inputView->setNotice(QString());
@@ -1472,6 +1475,65 @@ void MainWindow::buildUi() {
         placeUvcControls();
     });
 
+    // ---- AJA: AJA capture cards through vrecord-aja (AJA's NTV2 SDK)
+    m_ajaCardCombo = new QComboBox(this);
+    m_ajaCardCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_ajaCardCombo->setMinimumContentsLength(24);
+    m_ajaCardCombo->setToolTip(QStringLiteral("The AJA card to capture from (Kona, Io, Corvid, T-TAP Pro ...)"));
+    m_ajaVideoInputCombo = makeCombo(VrecordOptions::ajaVideoInputs());
+    m_ajaVideoInputCombo->setToolTip(QStringLiteral("The card's input the picture comes from. Inputs the chosen card does not have are greyed out."));
+    m_ajaAudioInputCombo = makeCombo(VrecordOptions::ajaAudioInputs());
+    m_ajaAudioInputCombo->setToolTip(QStringLiteral("Where the sound comes from. Auto: as the video input (SDI or HDMI embedded audio; analog audio for an analog video input)."));
+    m_ajaSetupCombo = makeCombo(VrecordOptions::ajaNtscSetups());
+    m_ajaSetupCombo->setToolTip(QStringLiteral("Analog NTSC inputs: the source's black level - 7.5 IRE setup (North America) or 0 IRE (Japan)."));
+    m_ajaComponentCombo = makeCombo(VrecordOptions::ajaComponentLevels());
+    m_ajaComponentCombo->setToolTip(QStringLiteral("Analog component inputs: SMPTE levels or Betacam levels (Betacam SP decks with 7.5 IRE setup)."));
+    auto* ajaRefreshButton = new QPushButton(styleIcon(QStyle::SP_BrowserReload), QString(), this);
+    ajaRefreshButton->setProperty("cliAction", QStringLiteral("aja-devices"));
+    ajaRefreshButton->setIconSize(QSize(20, 20));
+    ajaRefreshButton->setFixedSize(32, 28);
+    ajaRefreshButton->setToolTip(QStringLiteral("List the AJA cards again"));
+    auto* ajaTab = new QWidget(this);
+    auto* ajaRoot = new QVBoxLayout(ajaTab);
+    auto* ajaIntro = new QLabel(QStringLiteral("AJA capture cards (Kona, Io, Corvid, T-TAP Pro ...) through AJA's NTV2 SDK. Record, Passthrough, "
+                                               "Audio Check and the live preview use this card when Input Mode is AJA; the standard, bit depth, "
+                                               "capture channels, channel mapping, aspect ratio, codec, container and side files follow the "
+                                               "Decklink tab. SD and HD standards (UHD / 4K not yet). The card needs AJA's driver: AJA's "
+                                               "installer on Windows and macOS, the ajantv2 kernel module on Linux."), ajaTab);
+    ajaIntro->setWordWrap(true);
+    auto* ajaCardBox = new QGroupBox(QStringLiteral("Card"), ajaTab);
+    auto* ajaCardLayout = new QGridLayout(ajaCardBox);
+    ajaCardLayout->addWidget(new QLabel(QStringLiteral("Card"), ajaCardBox), 0, 0);
+    ajaCardLayout->addWidget(m_ajaCardCombo, 0, 1);
+    ajaCardLayout->addWidget(ajaRefreshButton, 0, 2);
+    m_ajaDetailsLabel = new QLabel(ajaCardBox);
+    m_ajaDetailsLabel->setWordWrap(true);
+    m_ajaDetailsLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    ajaCardLayout->addWidget(m_ajaDetailsLabel, 1, 1, 1, 2);
+    ajaCardLayout->setColumnStretch(1, 1);
+    auto* ajaInputBox = new QGroupBox(QStringLiteral("Input"), ajaTab);
+    auto* ajaInputLayout = new QGridLayout(ajaInputBox);
+    ajaInputLayout->addWidget(new QLabel(QStringLiteral("Video input"), ajaInputBox), 0, 0);
+    ajaInputLayout->addWidget(m_ajaVideoInputCombo, 1, 0);
+    ajaInputLayout->addWidget(new QLabel(QStringLiteral("Audio input"), ajaInputBox), 0, 1);
+    ajaInputLayout->addWidget(m_ajaAudioInputCombo, 1, 1);
+    ajaInputLayout->addWidget(new QLabel(QStringLiteral("NTSC setup (analog)"), ajaInputBox), 0, 2);
+    ajaInputLayout->addWidget(m_ajaSetupCombo, 1, 2);
+    ajaInputLayout->addWidget(new QLabel(QStringLiteral("Component levels (analog)"), ajaInputBox), 0, 3);
+    ajaInputLayout->addWidget(m_ajaComponentCombo, 1, 3);
+    ajaRoot->addWidget(ajaIntro);
+    ajaRoot->addWidget(ajaCardBox);
+    ajaRoot->addWidget(ajaInputBox);
+    ajaRoot->addStretch();
+    m_tabs->addTab(ajaTab, QStringLiteral("AJA"));
+    connect(ajaRefreshButton, &QPushButton::clicked, this, &MainWindow::refreshAjaDevices);
+    // listed the first time the tab (or the AJA input) is used
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this, ajaTab](int index) {
+        if (tabPage(m_tabs, index) == ajaTab && !m_ajaListed) {
+            refreshAjaDevices();
+        }
+    });
+
     m_waveformScaleCombo = makeCombo(VrecordOptions::waveformScales());
     m_signalViewCombo = makeCombo(VrecordOptions::signalViews());
     m_signalIntCombo = makeCombo(VrecordOptions::signalInterlacements());
@@ -2087,14 +2149,16 @@ void MainWindow::buildUi() {
     inputModeLayout->setContentsMargins(12, 0, 0, 0);
     inputModeLayout->setSpacing(12);
     auto* inputModeLabel = new QLabel(QStringLiteral("Input Mode"), inputModeBox);
-    inputModeLabel->setToolTip(QStringLiteral("What Record / Passthrough capture: DeckLink video, DV (FireWire), audio only, or a UVC / USB capture device (UVC tab)"));
+    inputModeLabel->setToolTip(QStringLiteral("What Record / Passthrough capture: DeckLink video, DV (FireWire), audio only, a UVC / USB capture device (UVC tab) "
+                                              "or an AJA card (AJA tab)"));
     inputModeLayout->addWidget(inputModeLabel);
     // (a plain pair list, not QMap::asKeyValueRange: that is Qt 6.4+, and
     // Ubuntu 22.04 / Mint 21 ship Qt 6.2)
     const QList<QPair<QString, QString>> inputModes{{QStringLiteral("0"), QStringLiteral("DeckLink")},
                                                     {QStringLiteral("1"), QStringLiteral("DV")},
                                                     {QStringLiteral("2"), QStringLiteral("Audio")},
-                                                    {QStringLiteral("3"), QStringLiteral("UVC")}};
+                                                    {QStringLiteral("3"), QStringLiteral("UVC")},
+                                                    {QStringLiteral("4"), QStringLiteral("AJA")}};
     for (const auto& entry : inputModes) {
         auto* radio = new QRadioButton(entry.second, inputModeBox);
         m_inputChoiceRadios.insert(entry.first, radio);
@@ -2424,6 +2488,23 @@ void MainWindow::buildUi() {
     for (QComboBox* combo : {m_uvcScanCombo, m_uvcRecordCombo}) {
         connect(combo, &QComboBox::activated, this, [this](int) { updateDerivedState(); });
     }
+    // AJA: a new card shows its details and inputs; any AJA choice
+    // relaunches the AJA preview
+    const auto restartAjaPreview = [this, restartPreviewIfRunning] {
+        const QRadioButton* ajaRadio = m_inputChoiceRadios.value(QStringLiteral("4"));
+        if (ajaRadio && ajaRadio->isChecked()) {
+            restartPreviewIfRunning();
+        } else {
+            updateDerivedState();
+        }
+    };
+    connect(m_ajaCardCombo, &QComboBox::activated, this, [this, restartAjaPreview](int) {
+        updateAjaChoices();
+        restartAjaPreview();
+    });
+    for (QComboBox* combo : {m_ajaVideoInputCombo, m_ajaAudioInputCombo, m_ajaSetupCombo, m_ajaComponentCombo}) {
+        connect(combo, &QComboBox::activated, this, [restartAjaPreview](int) { restartAjaPreview(); });
+    }
     // switching the input (DeckLink <-> UVC) moves a running preview to it
     for (auto* radio : m_inputChoiceRadios) {
         connect(radio, &QRadioButton::toggled, this, [this, radio, restartPreviewIfRunning](bool checked) {
@@ -2432,6 +2513,9 @@ void MainWindow::buildUi() {
             }
             if (radio == m_inputChoiceRadios.value(QStringLiteral("3")) && !m_uvcListed) {
                 refreshUvcDevices();
+            }
+            if (radio == m_inputChoiceRadios.value(QStringLiteral("4")) && !m_ajaListed) {
+                refreshAjaDevices();
             }
             if (radio == m_inputChoiceRadios.value(QStringLiteral("2")) && !m_audioListed) {
                 refreshAudioDevices();
@@ -2724,6 +2808,25 @@ void MainWindow::populateFromConfig() {
         setChoice(m_uvcScanCombo, m_config.value(QStringLiteral("UVC_SCAN_CHOICE")), Uvc::scanChoices().first());
         setChoice(m_uvcRecordCombo, m_config.value(QStringLiteral("UVC_RECORD_CHOICE")), Uvc::recordChoices().first());
     }
+    // AJA: the saved card stands until the cards are listed
+    {
+        const QString spec = m_config.value(QStringLiteral("AJA_DEVICE_CHOICE")).trimmed();
+        if (!spec.isEmpty() && m_ajaCardCombo->findData(spec) < 0) {
+            QString name = m_config.value(QStringLiteral("AJA_DEVICE_NAME")).trimmed();
+            if (name.isEmpty()) {
+                name = spec;
+            }
+            m_ajaCardCombo->addItem(m_ajaListed ? QStringLiteral("%1 (not connected)").arg(name) : name, spec);
+        }
+        // no saved card: the first one listed, as refreshAjaDevices() picks
+        const int index = m_ajaCardCombo->findData(spec);
+        m_ajaCardCombo->setCurrentIndex(index >= 0 ? index : 0);
+        setChoice(m_ajaVideoInputCombo, m_config.value(QStringLiteral("AJA_VIDEO_INPUT_CHOICE")), QStringLiteral("SDI 1"));
+        setChoice(m_ajaAudioInputCombo, m_config.value(QStringLiteral("AJA_AUDIO_INPUT_CHOICE")), QStringLiteral("Auto"));
+        setChoice(m_ajaSetupCombo, m_config.value(QStringLiteral("AJA_NTSC_SETUP_CHOICE")), QStringLiteral("7.5 IRE (US)"));
+        setChoice(m_ajaComponentCombo, m_config.value(QStringLiteral("AJA_COMPONENT_LEVELS_CHOICE")), QStringLiteral("SMPTE"));
+        updateAjaChoices();
+    }
     // the test signal is not restarted on launch (as in the GTK frontend), so
     // the tick starts clear: it shows what the card is doing, not last session
     m_testSignalOutputCheck->setChecked(false);
@@ -2828,6 +2931,17 @@ void MainWindow::syncConfigFromUi() {
         m_config.setValue(QStringLiteral("UVC_FPS_CHOICE"), m_uvcRateCombo->currentText());
         m_config.setValue(QStringLiteral("UVC_SCAN_CHOICE"), m_uvcScanCombo->currentText());
         m_config.setValue(QStringLiteral("UVC_RECORD_CHOICE"), m_uvcRecordCombo->currentText());
+    }
+    if (m_ajaCardCombo) {
+        const QString spec = m_ajaCardCombo->currentData().toString();
+        QString name = m_ajaCardCombo->currentText();
+        name.remove(QStringLiteral(" (not connected)"));
+        m_config.setValue(QStringLiteral("AJA_DEVICE_CHOICE"), spec);
+        m_config.setValue(QStringLiteral("AJA_DEVICE_NAME"), spec.isEmpty() ? QString() : name);
+        m_config.setValue(QStringLiteral("AJA_VIDEO_INPUT_CHOICE"), m_ajaVideoInputCombo->currentText());
+        m_config.setValue(QStringLiteral("AJA_AUDIO_INPUT_CHOICE"), m_ajaAudioInputCombo->currentText());
+        m_config.setValue(QStringLiteral("AJA_NTSC_SETUP_CHOICE"), m_ajaSetupCombo->currentText());
+        m_config.setValue(QStringLiteral("AJA_COMPONENT_LEVELS_CHOICE"), m_ajaComponentCombo->currentText());
     }
     // the shell's own file playback reads FILEPLAY_AUTO_CHOICE: Auto = native
     m_config.setValue(QStringLiteral("FILEPLAY_AUTO_CHOICE"), m_outputStandardCombo->currentIndex() == 0 ? QStringLiteral("true") : QStringLiteral("false"));
@@ -3054,11 +3168,15 @@ void MainWindow::refreshDeckLinkDevices() {
     m_devices = DeckLinkDiscovery::enumerateDevices(&errorMessage);
     populateDeckLinkCombo(m_devices, m_config.value(QStringLiteral("DECKLINK_INPUT_CHOICE")));
     if (!errorMessage.isEmpty() && m_devices.isEmpty()
-        && m_config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) != QStringLiteral("3")) {
+        && m_config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) != QStringLiteral("3")
+        && m_config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) != QStringLiteral("4")) {
         showError(errorMessage);
     }
     if (m_uvcListed) {
         refreshUvcDevices();
+    }
+    if (m_ajaListed) {
+        refreshAjaDevices();
     }
     if (m_audioListed) {
         refreshAudioDevices();   // the Blackmagic entry follows the cards
@@ -3141,6 +3259,98 @@ void MainWindow::refreshUvcDevices() {
     updateDerivedState();
 }
 
+// the AJA cards vrecord-aja sees into the AJA tab; the chosen one stays
+// selected, and a saved card that is not connected stays listed (marked)
+void MainWindow::refreshAjaDevices() {
+    if (!m_ajaCardCombo) {
+        return;
+    }
+    QList<Aja::Card> cards;
+    QString sdk;
+    QString errorMessage;
+    const bool listed = BackendController::testMode() || m_backend.listAjaCards(&cards, &sdk, &errorMessage);
+    if (!listed) {
+        appendActivity(QStringLiteral("AJA cards: %1").arg(errorMessage));
+    }
+    m_ajaListed = true;
+    m_ajaCards = cards;
+    const QString chosen = m_config.value(QStringLiteral("AJA_DEVICE_CHOICE")).trimmed();
+    {
+        QSignalBlocker block(m_ajaCardCombo);
+        m_ajaCardCombo->clear();
+        for (const Aja::Card& card : cards) {
+            m_ajaCardCombo->addItem(card.name.isEmpty() ? card.spec : card.name, card.spec);
+        }
+        if (!chosen.isEmpty() && m_ajaCardCombo->findData(chosen) < 0) {
+            const QString name = m_config.value(QStringLiteral("AJA_DEVICE_NAME")).trimmed();
+            m_ajaCardCombo->addItem(QStringLiteral("%1 (not connected)").arg(name.isEmpty() ? chosen : name), chosen);
+        }
+        const int index = m_ajaCardCombo->findData(chosen);
+        m_ajaCardCombo->setCurrentIndex(index >= 0 ? index : 0);
+    }
+    if (listed) {
+        appendActivity(QStringLiteral("AJA cards: %1 found%2").arg(cards.size()).arg(sdk.isEmpty() ? QString() : QStringLiteral(" (NTV2 SDK %1)").arg(sdk)));
+    }
+    updateAjaChoices();
+    updateDerivedState();
+}
+
+// the chosen AJA card's details; the inputs and audio sources it does not
+// have stay listed, greyed out (a saved choice is never lost), and a chosen
+// video input it does not have moves to its first one
+void MainWindow::updateAjaChoices() {
+    if (!m_ajaCardCombo) {
+        return;
+    }
+    const QString spec = m_ajaCardCombo->currentData().toString();
+    const Aja::Card* card = nullptr;
+    for (const Aja::Card& entry : m_ajaCards) {
+        if (entry.spec == spec) {
+            card = &entry;
+        }
+    }
+    for (int i = 0; i < m_ajaVideoInputCombo->count(); ++i) {
+        setComboItemEnabled(m_ajaVideoInputCombo, i, !card || Aja::hasInput(*card, m_ajaVideoInputCombo->itemText(i)));
+    }
+    for (int i = 0; i < m_ajaAudioInputCombo->count(); ++i) {
+        setComboItemEnabled(m_ajaAudioInputCombo, i, !card || Aja::hasAudio(*card, m_ajaAudioInputCombo->itemText(i)));
+    }
+    if (!card) {
+        m_ajaDetailsLabel->setText(!spec.isEmpty()   ? QStringLiteral("Not connected now (the saved choice).")
+                                   : !m_ajaListed    ? QString()
+                                                     : QStringLiteral("No AJA card found. Is AJA's driver installed and the card in its slot? "
+                                                                      "Then list the cards again."));
+        return;
+    }
+    QStringList details;
+    details << QStringLiteral("Model %1").arg(card->model.isEmpty() ? card->name : card->model);
+    if (!card->serial.isEmpty()) {
+        details << QStringLiteral("serial %1").arg(card->serial);
+    }
+    if (!card->driver.isEmpty()) {
+        details << QStringLiteral("driver %1").arg(card->driver);
+    }
+    QString text = details.join(QStringLiteral(", ")) + QLatin1Char('.');
+    text += QStringLiteral("\nInputs: %1. Audio: %2%3.")
+                .arg(card->inputs.isEmpty() ? QStringLiteral("none") : Aja::describeInputs(card->inputs),
+                     card->audio.isEmpty() ? QStringLiteral("none") : card->audio.join(QStringLiteral(", ")),
+                     card->maxChannels > 0 ? QStringLiteral(", up to %1 channels").arg(card->maxChannels) : QString());
+    if (!card->canCapture) {
+        text += QStringLiteral("\nThis card cannot capture.");
+    }
+    m_ajaDetailsLabel->setText(text);
+    if (!card->inputs.isEmpty() && !Aja::hasInput(*card, m_ajaVideoInputCombo->currentText())) {
+        const QString previous = m_ajaVideoInputCombo->currentText();
+        for (int i = 0; i < m_ajaVideoInputCombo->count(); ++i) {
+            if (Aja::hasInput(*card, m_ajaVideoInputCombo->itemText(i))) {
+                m_ajaVideoInputCombo->setCurrentIndex(i);
+                break;
+            }
+        }
+        appendActivity(QStringLiteral("AJA video input: %1 has no %2 - %3 instead").arg(card->name, previous, m_ajaVideoInputCombo->currentText()));
+    }
+}
+
 // the modes the chosen video device lists
 void MainWindow::refreshUvcModes() {
     const QString device = m_uvcVideoCombo ? m_uvcVideoCombo->currentData().toString() : QString();
@@ -3203,7 +3413,18 @@ void MainWindow::saveConfig() {
 // Standard therefore follows what the card has locked - here right before a
 // session starts, and continuously while the live preview runs.
 bool MainWindow::confirmInputStandard() {
-    if (BackendController::testMode() || m_config.value(QStringLiteral("DEVICE_INPUT_CHOICE"), QStringLiteral("0")) != QStringLiteral("0")) {
+    if (BackendController::testMode()) {
+        return true;
+    }
+    if (m_config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("4")) {
+        // the AJA card's input: as its preview last reported it, or read now
+        const QString code = m_backend.detectAjaInput(m_config);
+        if (VideoModes::forCode(code).isValid()) {
+            followInputMode(code);
+        }
+        return true;
+    }
+    if (m_config.value(QStringLiteral("DEVICE_INPUT_CHOICE"), QStringLiteral("0")) != QStringLiteral("0")) {
         return true;
     }
     const QString device = m_config.value(QStringLiteral("DECKLINK_INPUT_CHOICE")).trimmed();
@@ -4566,6 +4787,113 @@ QStringList MainWindow::runSelfTest() {
 #endif
         }
     }
+    // AJA cards: the AJA tab offers the shell's AJA_*_OPTIONS, the helper's
+    // listing parses and the choices map to its arguments; the packaged
+    // vrecord-aja runs - its simulated card listed, its input read and ten
+    // frames captured and read back (no card needed)
+    {
+        QFile script(QDir(m_backend.packageRoot()).filePath(QStringLiteral("vrecord")));
+        const QString scriptText = script.open(QIODevice::ReadOnly | QIODevice::Text) ? QString::fromUtf8(script.readAll()) : QString();
+        const auto shellArray = [&scriptText](const QString& name) {
+            QStringList values;
+            const QRegularExpression line(QStringLiteral("^%1=\\((.*)\\)$").arg(name), QRegularExpression::MultilineOption);
+            const QRegularExpressionMatch match = line.match(scriptText);
+            static const QRegularExpression quoted(QStringLiteral("\"([^\"]*)\""));
+            for (auto it = quoted.globalMatch(match.captured(1)); match.hasMatch() && it.hasNext();) {
+                values << it.next().captured(1);
+            }
+            return values;
+        };
+        const bool listsOk = shellArray(QStringLiteral("AJA_VIDEO_INPUT_OPTIONS")) == VrecordOptions::ajaVideoInputs()
+                             && shellArray(QStringLiteral("AJA_AUDIO_INPUT_OPTIONS")) == VrecordOptions::ajaAudioInputs()
+                             && shellArray(QStringLiteral("AJA_NTSC_SETUP_OPTIONS")) == VrecordOptions::ajaNtscSetups()
+                             && shellArray(QStringLiteral("AJA_COMPONENT_LEVELS_OPTIONS")) == VrecordOptions::ajaComponentLevels();
+        const QList<Aja::Card> parsed = Aja::parseList(QByteArrayLiteral(
+            "{\"helper\":\"1.0.0\",\"sdk\":\"18.0.0\",\"devices\":[{\"index\":0,\"spec\":\"00T12345\",\"name\":\"Kona5 - 0\","
+            "\"model\":\"Kona5\",\"serial\":\"00T12345\",\"driver\":\"17.1.0\",\"capture\":true,\"inputs\":[\"SDI1\",\"SDI2\",\"HDMI1\"],"
+            "\"audio\":[\"embedded\",\"hdmi\",\"aes\"],\"maxChannels\":16,\"pixelFormats\":[\"v210\",\"uyvy\"]}]}"));
+        const bool parseOk = parsed.size() == 1 && parsed.first().spec == QStringLiteral("00T12345") && parsed.first().canCapture
+                             && Aja::hasInput(parsed.first(), QStringLiteral("SDI 2")) && !Aja::hasInput(parsed.first(), QStringLiteral("Composite"))
+                             && Aja::hasAudio(parsed.first(), QStringLiteral("AES/EBU")) && !Aja::hasAudio(parsed.first(), QStringLiteral("Analog"))
+                             && Aja::hasAudio(parsed.first(), QStringLiteral("Auto"))
+                             && Aja::describeInputs(parsed.first().inputs) == QStringLiteral("SDI 1, SDI 2, HDMI 1");
+        const bool mapOk = Aja::helperAudio(QStringLiteral("AES/EBU")) == QStringLiteral("aes") && Aja::helperAudio(QStringLiteral("Auto")) == QStringLiteral("auto")
+                           && Aja::helperSetup(QStringLiteral("0 IRE (Japan)")) == QStringLiteral("0")
+                           && Aja::helperSetup(QStringLiteral("7.5 IRE (US)")) == QStringLiteral("7.5")
+                           && Aja::helperComponent(QStringLiteral("Betacam")) == QStringLiteral("beta")
+                           && Aja::helperComponent(QStringLiteral("SMPTE")) == QStringLiteral("smpte");
+        check(QStringLiteral("AJA cards: the AJA tab's choices are the shell's, the helper's listing parses, the choices map to its arguments"),
+              listsOk && parseOk && mapOk, QStringLiteral("lists=%1 parse=%2 map=%3").arg(int(listsOk)).arg(int(parseOk)).arg(int(mapOk)));
+
+        const QString tool = m_backend.ajaHelperPath();
+        if (tool.isEmpty()) {
+            results << QStringLiteral("SKIP: AJA cards: vrecord-aja not found among the tools");
+        } else {
+            // the simulated card, in PAL, at full speed
+            const QStringList simVariables{QStringLiteral("VRECORD_AJA_SIMULATE"), QStringLiteral("VRECORD_AJA_SIM_STANDARD"),
+                                           QStringLiteral("VRECORD_AJA_SIM_FAST"), QStringLiteral("VRECORD_AJA_SIM_STANDARD_FILE")};
+            QHash<QString, QByteArray> kept;
+            for (const QString& name : simVariables) {
+                if (qEnvironmentVariableIsSet(name.toLatin1().constData())) {
+                    kept.insert(name, qgetenv(name.toLatin1().constData()));
+                }
+            }
+            qputenv("VRECORD_AJA_SIMULATE", "1");
+            qputenv("VRECORD_AJA_SIM_STANDARD", "pal");
+            qputenv("VRECORD_AJA_SIM_FAST", "1");
+            qunsetenv("VRECORD_AJA_SIM_STANDARD_FILE");
+            QList<Aja::Card> cards;
+            QString sdk;
+            QString listError;
+            const bool listed = m_backend.listAjaCards(&cards, &sdk, &listError);
+            const bool simListed = std::any_of(cards.cbegin(), cards.cend(), [](const Aja::Card& card) { return card.spec == QStringLiteral("sim"); });
+            VrecordConfig probeConfig;
+            probeConfig.setValue(QStringLiteral("AJA_DEVICE_CHOICE"), QStringLiteral("sim"));
+            probeConfig.setValue(QStringLiteral("AJA_VIDEO_INPUT_CHOICE"), QStringLiteral("SDI 1"));
+            QString detectError;
+            const QString detected = m_backend.detectAjaInput(probeConfig, &detectError);
+            QTemporaryDir captureDir;
+            const QString captureFile = captureDir.filePath(QStringLiteral("aja-sim.mkv"));
+            QProcess capture;
+            Platform::prepareChild(&capture);
+            capture.start(tool, {QStringLiteral("--capture"), QStringLiteral("--device"), QStringLiteral("sim"), QStringLiteral("--standard"),
+                                 QStringLiteral("ntsc"), QStringLiteral("--frames"), QStringLiteral("10"), QStringLiteral("-o"), captureFile});
+            const bool captured = capture.waitForFinished(20000) && capture.exitStatus() == QProcess::NormalExit && capture.exitCode() == 0;
+            if (capture.state() != QProcess::NotRunning) {
+                capture.kill();
+                capture.waitForFinished(2000);
+            }
+            for (const QString& name : simVariables) {
+                if (kept.contains(name)) {
+                    qputenv(name.toLatin1().constData(), kept.value(name));
+                } else {
+                    qunsetenv(name.toLatin1().constData());
+                }
+            }
+            QString readBack;
+            if (captured && QFileInfo::exists(m_backend.ffprobeExecutable())) {
+                QProcess probe;
+                Platform::prepareChild(&probe);
+                probe.setProcessChannelMode(QProcess::MergedChannels);
+                probe.start(m_backend.ffprobeExecutable(), {QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-count_frames"),
+                                                            QStringLiteral("-select_streams"), QStringLiteral("v:0"), QStringLiteral("-show_entries"),
+                                                            QStringLiteral("stream=width,height,nb_read_frames"), QStringLiteral("-of"),
+                                                            QStringLiteral("default=nw=1"), captureFile});
+                probe.waitForFinished(20000);
+                readBack = QString::fromUtf8(probe.readAll()).simplified();
+            }
+            const bool readOk = readBack == QStringLiteral("width=720 height=486 nb_read_frames=10")
+                                || (captured && !QFileInfo::exists(m_backend.ffprobeExecutable()));
+            check(QStringLiteral("AJA cards: vrecord-aja runs - simulated card listed, its input read, a capture read back"),
+                  listed && simListed && detected == QStringLiteral("pal") && captured && readOk,
+                  QStringLiteral("%1, NTV2 SDK %2, %3 card(s) listed%4; input %5; capture %6; %7")
+                      .arg(QDir::toNativeSeparators(tool), sdk.isEmpty() ? QStringLiteral("?") : sdk)
+                      .arg(cards.size())
+                      .arg(listed ? QString() : QStringLiteral(" (%1)").arg(listError))
+                      .arg(detected.isEmpty() ? detectError : detected, captured ? QStringLiteral("ok") : QString::fromUtf8(capture.readAllStandardError()).trimmed(),
+                           readBack.isEmpty() ? QStringLiteral("not read back") : readBack));
+        }
+    }
     // PAL widescreen signalling reader (aspect auto-detection)
     {
         const Wss::Result wide = Wss::decode(Wss::synthesizeLine(QStringLiteral("1110"), 17.3));
@@ -4930,6 +5258,10 @@ QStringList MainWindow::runSelfTest() {
             {QStringLiteral("AUDIO_CODEC_CHOICE"), VrecordOptions::audioCodecs()},
             {QStringLiteral("AUDIO_BIT_DEPTH_CHOICE"), VrecordOptions::audioBitDepths()},
             {QStringLiteral("EMBED_LOGS_CHOICE"), VrecordOptions::embedLogs()},
+            {QStringLiteral("AJA_VIDEO_INPUT_CHOICE"), VrecordOptions::ajaVideoInputs()},
+            {QStringLiteral("AJA_AUDIO_INPUT_CHOICE"), VrecordOptions::ajaAudioInputs()},
+            {QStringLiteral("AJA_NTSC_SETUP_CHOICE"), VrecordOptions::ajaNtscSetups()},
+            {QStringLiteral("AJA_COMPONENT_LEVELS_CHOICE"), VrecordOptions::ajaComponentLevels()},
         };
         QStringList rejected;
         for (const auto& entry : shellLists) {

@@ -48,7 +48,7 @@ jobs:
             libasound2-dev libpulse-dev squashfs-tools libxml2-dev libxslt1-dev libgd-dev \
             liblua5.2-dev python3-jinja2 libx11-dev libxext-dev libxv-dev libxrandr-dev \
             libxinerama-dev libxss-dev libxpresent-dev libegl-dev libwayland-dev wayland-protocols \
-            libdrm-dev libuchardet-dev libvulkan-dev
+            libdrm-dev libuchardet-dev libvulkan-dev libudev-dev
           # homebrew-on-linux for ffmpeg-ma (mediaarea tap) and a VENDORED
           # GUI stack. Two annotations were seen here:
           # 1. 'gtk+ has been deprecated ... disabled 2027-08-28' - FIXED by
@@ -209,8 +209,11 @@ jobs:
           # build WITHOUT brew: its libraries need brew's glibc 2.39, and CMake
           # searches <PATH entry>/../lib (brew's libEGL / glib got linked)
           PATH="$(echo "$PATH" | tr ':' '\n' | grep -v linuxbrew | paste -sd: -)"
-          cmake -S qt6 -B qt6/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DCMAKE_IGNORE_PREFIX_PATH=/home/linuxbrew/.linuxbrew -DDECKLINK_INCLUDE_DIR="$SDK"
+          # libajantv2 (AJA's SDK) for vrecord-aja: build-linux-deps.sh's aja/
+          AJA_CMAKE="$HOME/vrecord-build/linux-deps/aja/lib/cmake/ajantv2"
+          cmake -S qt6 -B qt6/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DCMAKE_IGNORE_PREFIX_PATH=/home/linuxbrew/.linuxbrew -DDECKLINK_INCLUDE_DIR="$SDK" -Dajantv2_DIR="$AJA_CMAKE"
           cmake --build qt6/build
+          test -x qt6/build/vrecord-aja || { echo "::error::vrecord-aja was not built (libajantv2 in $AJA_CMAKE?)"; exit 1; }
           # the tools for the self-test: the vendored ones, no brew
           export PATH="$HOME/vrecord-build/linux-deps/bin:$PATH"
           # the GUI's own checks, offscreen, against this checkout as the package
@@ -274,6 +277,14 @@ jobs:
             record 3 \; passthrough 2 \; audio-check 2 \; parity \
             \; set ID=ci-audio DEVICE_INPUT_CHOICE=2 AUDIO_MODE_CODEC_CHOICE="24-bit FLAC" \; record 3 \
             || { echo "::error::AppImage: command-line end-to-end test failed"; cat e2e-report.json; exit 1; }
+          # an AJA card - vrecord-aja's simulated one (no card needed): the
+          # packaged helper's live stream into the preview and the packaged
+          # backend, every file probed and decoded as for a real card
+          env -i HOME="$HOME" APPIMAGE_EXTRACT_AND_RUN=1 PATH=/usr/bin:/bin VRECORD_AJA_SIMULATE=1 \
+            "$APP" --cli --scratch --clean --report aja-report.json --set ID=ci-aja \
+            --set DEVICE_INPUT_CHOICE=4 --set AJA_DEVICE_CHOICE=sim --set MP4_CHOICE=true --set FRAMEMD5_CHOICE=true \
+            aja-devices \; preview 3 \; record 3 \; passthrough 2 \
+            || { echo "::error::AppImage: AJA (simulated card) command-line test failed"; cat aja-report.json; exit 1; }
 
       # two artifacts, so the .deb and the portable AppImage download separately
       - name: Collect artifacts

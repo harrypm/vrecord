@@ -247,6 +247,15 @@ QStringList VrecordConfig::validate() const {
             issues << QStringLiteral("ERROR: The audio channel mapping needs channels 3 and 4; a UVC audio device is stereo.");
         }
     }
+    if (value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("4")) {
+        if (value(QStringLiteral("AJA_DEVICE_CHOICE")).isEmpty()) {
+            issues << QStringLiteral("ERROR: Select an AJA card on the AJA tab.");
+        }
+        const QString standard = value(QStringLiteral("STANDARD_CHOICE"));
+        if (standard.startsWith(QStringLiteral("4k")) || standard.startsWith(QStringLiteral("4d"))) {
+            issues << QStringLiteral("ERROR: UHD / 4K capture from AJA cards is not supported yet: choose an SD or HD standard.");
+        }
+    }
     if (value(QStringLiteral("ID")).isEmpty()) {
         issues << QStringLiteral("WARNING: Enter a Name of Recording to enable Record.");
     }
@@ -287,6 +296,17 @@ QString VrecordConfig::summary() const {
                                                            ? QStringLiteral("device stream (copied)")
                                                            : value(QStringLiteral("VIDEO_CODEC_CHOICE")) + slicesNote);
         lines << QStringLiteral("Audio Codec: %1").arg(value(QStringLiteral("AUDIO_CODEC_CHOICE")));
+    } else if (deviceInput == QStringLiteral("4")) {
+        lines << QStringLiteral("Device Input: AJA");
+        lines << QStringLiteral("Card: %1").arg(value(QStringLiteral("AJA_DEVICE_NAME"), value(QStringLiteral("AJA_DEVICE_CHOICE"))));
+        lines << QStringLiteral("Video Input: %1").arg(value(QStringLiteral("AJA_VIDEO_INPUT_CHOICE"), QStringLiteral("SDI 1")));
+        lines << QStringLiteral("Audio Input: %1").arg(value(QStringLiteral("AJA_AUDIO_INPUT_CHOICE"), QStringLiteral("Auto")));
+        lines << QStringLiteral("Container: %1").arg(value(QStringLiteral("CONTAINER_CHOICE")));
+        lines << QStringLiteral("Video Codec: %1%2").arg(value(QStringLiteral("VIDEO_CODEC_CHOICE")), slicesNote);
+        lines << QStringLiteral("Audio Codec: %1").arg(value(QStringLiteral("AUDIO_CODEC_CHOICE")));
+        lines << QStringLiteral("Standard: %1%2").arg(value(QStringLiteral("STANDARD_CHOICE")),
+                                                      value(QStringLiteral("STANDARD_ENFORCE_CHOICE")) == QStringLiteral("true")
+                                                          ? QStringLiteral(" (set by hand)") : QStringLiteral(" (Auto - follows the input)"));
     } else if (deviceInput == QStringLiteral("1")) {
         lines << QStringLiteral("Device Input: DV");
         lines << QStringLiteral("Device: %1").arg(value(QStringLiteral("DVRESCUE_INPUT_CHOICE")));

@@ -36,7 +36,7 @@ Vrecord is open-source software for capturing a video signal and turning it into
 
 Vrecord uses MediaArea’s [ffmpeg-ma](https://github.com/MediaArea/homebrew-mediaarea/blob/master/ffmpeg-ma.rb) to do its dirty work. Other dependencies are: cowsay, [decklinksdk](https://github.com/amiaopensource/homebrew-amiaos/blob/master/decklinksdk.rb), [gtkdialog](https://github.com/amiaopensource/homebrew-amiaos/blob/master/gtkdialog.rb), freetype, sdl, and xmlstarlet. Optional dependencies are: deckcontrol, gnuplot, mediaconch, mkvtoolnix, and mpv.
 
-Vrecord supports **Windows, macOS and Linux** with Blackmagic Design capture cards (Blackmagic Desktop Video driver installed), and AVFoundation for DV capture on macOS. Some notes on [needed hardware](Resources/Documentation/hardware.md) are provided.
+Vrecord supports **Windows, macOS and Linux** with Blackmagic Design capture cards (Blackmagic Desktop Video driver installed), and AVFoundation for DV capture on macOS. The Qt6 GUI also captures from **AJA cards** (Kona, Io, Corvid ...: SD and HD, with AJA's driver installed; Input Mode AJA) and from UVC / USB capture devices. Some notes on [needed hardware](Resources/Documentation/hardware.md) are provided, including how to install AJA's driver on each system.
 
 If you want to see a more detailed description of how to digitize analog videotape, see our document on [analog digitization](Resources/Documentation/analog_digitization.md).
 
@@ -54,7 +54,7 @@ On macOS and Linux, Vrecord can also be installed with Homebrew from the AMIA Op
 ### Windows
 
 - **Requirements**:
-  - Blackmagic **Desktop Video** drivers.
+  - Blackmagic **Desktop Video** drivers, or AJA's driver for an AJA card (Qt6; see [needed hardware](Resources/Documentation/hardware.md) for Windows, macOS and Linux).
   - **Git for Windows** or **MSYS2** (`C:\msys64`), which provide the bash that runs the capture script.
 - **Install**:
   - The Qt6 installer is per user and needs no administrator rights. It installs into `%LOCALAPPDATA%\Programs\vrecord`, with Start Menu shortcuts.

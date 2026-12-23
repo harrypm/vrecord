@@ -17,6 +17,9 @@
 #   cowsay              3.8.4
 #   timecodexml2webvtt  MediaArea timecodexml 0.2
 #   deckcontrol         bavc 0.6 (against the same DeckLink headers)
+#   libajantv2          AJA's NTV2 SDK 18.0.0 (MIT), static, into aja/: the
+#                       library vrecord-aja (qt6/aja, the AJA capture helper)
+#                       is built with - the same release as Windows / macOS
 #   dvrescue, dvpackager  MediaArea dvrescue 24.07 (FromSource)
 #   mediainfo           MediaArea MediaInfo CLI 26.05 (FromSource)
 #   mediaconch          MediaArea MediaConch CLI 25.04 (FromSource: its own
@@ -37,7 +40,8 @@
 #
 #   bash Release/build-linux-deps.sh [OUT_DIR]
 #     OUT_DIR (default $VRECORD_BUILD/linux-deps, VRECORD_BUILD default
-#     $HOME/vrecord-build): bin/ opt/ share/cowsay/ include/decklink/ BUILDINFO
+#     $HOME/vrecord-build): bin/ opt/ share/cowsay/ include/decklink/ aja/
+#     BUILDINFO
 #
 # Each tool is skipped when OUT_DIR already has it (CI caches OUT_DIR, keyed
 # on this script and Release/vendor/**); every download is pinned by sha256
@@ -55,7 +59,8 @@
 #   libxkbcommon-dev libxrandr-dev libxinerama-dev libxss-dev libxpresent-dev
 #   libegl-dev libwayland-dev wayland-protocols libdrm-dev libuchardet-dev
 #   libvulkan-dev (headers only: libplacebo compiles its Vulkan stubs even
-#   with Vulkan disabled; nothing links libvulkan)
+#   with Vulkan disabled; nothing links libvulkan) cmake libudev-dev
+#   (libajantv2: its CMake package names udev among its link libraries)
 set -euo pipefail
 [[ "$(uname -s)" == Linux ]] || { echo "ERROR: Linux only" >&2 ; exit 1 ; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -105,6 +110,28 @@ if [[ ! -f "$SDK/DeckLinkAPI.h" ]] ; then
     cp -a "$WORK/decklink-sdk-headers-${DLSDK_COMMIT}/DeckLinkSDK/Linux/include" "$SDK"
 fi
 [[ -f "$SDK/DeckLinkAPI.h" ]] || { echo "::error::no DeckLinkAPI.h in $SDK" ; exit 1 ; }
+
+# ---------------------------------------------------------------- libajantv2
+# AJA's NTV2 SDK (MIT), the pinned release on every platform: the static
+# library, its headers and CMake package in aja/, for vrecord-aja (the qt6
+# build: -Dajantv2_DIR=$OUT/aja/lib/cmake/ajantv2). No demos, tools, tests
+# or kernel driver (the AJA driver comes from AJA / the same source tree:
+# see BUILD.md), no plugin loading (that would need mbedtls). Its configure
+# writes ntv2version.h into the source tree: unpacked fresh for each build.
+AJA_TAG=ntv2_18_0_0
+if [[ ! -f "$OUT/aja/lib/cmake/ajantv2/ajantv2Config.cmake" ]] ; then
+    step "libajantv2 18.0.0"
+    fetch "https://github.com/aja-video/libajantv2/archive/refs/tags/${AJA_TAG}.tar.gz" "libajantv2-${AJA_TAG}.tar.gz" \
+          46ea35f131ac795107d953d86de63fe3a490594b8abb109ad2d1efcb2eeaf1fa
+    rm -rf "$WORK/libajantv2-${AJA_TAG}" "$WORK/libajantv2-build" "$OUT/aja"
+    unpack "libajantv2-${AJA_TAG}.tar.gz"
+    logged libajantv2-configure cmake -S "$WORK/libajantv2-${AJA_TAG}" -B "$WORK/libajantv2-build" \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$OUT/aja" -DCMAKE_INSTALL_LIBDIR=lib \
+        -DAJANTV2_DISABLE_DEMOS=ON -DAJANTV2_DISABLE_DRIVER=ON -DAJANTV2_DISABLE_TESTS=ON \
+        -DAJANTV2_DISABLE_TOOLS=ON -DAJANTV2_DISABLE_PLUGIN_LOAD=ON
+    logged libajantv2-build cmake --build "$WORK/libajantv2-build" -j "$JOBS"
+    logged libajantv2-install cmake --install "$WORK/libajantv2-build"
+fi
 
 # ---------------------------------------------------------------- ffmpeg-ma
 FFLIBS="$WORK/ffmpeg-install"
@@ -496,11 +523,21 @@ MPVVO="$("$OUT/bin/mpv" --vo=help 2>&1 || true)"
 for t in "${MKVTOOLS[@]}" ; do
     "$OUT/bin/$t" --version > /dev/null 2>&1 && echo "ok  $t" || fail "$t does not start"
 done
+# libajantv2: the static library, the CMake package vrecord-aja is built
+# with, and the pinned release (vrecord-aja itself is checked by the Qt6
+# self-test: it starts and its simulated card streams)
+AJAVER="$(grep -h '^#define AJA_NTV2_SDK_VERSION_\(MAJOR\|MINOR\|POINT\)' "$OUT"/aja/include/libajantv2/ajantv2/includes/ntv2version.h 2> /dev/null | awk '{print $3}' | paste -sd.)"
+if [[ -f "$OUT/aja/lib/libajantv2.a" && -f "$OUT/aja/lib/cmake/ajantv2/ajantv2Config.cmake" && "$AJAVER" == 18.0.0 ]] ; then
+    echo "ok  libajantv2 $AJAVER"
+else
+    fail "libajantv2 18.0.0 is not in $OUT/aja (found '${AJAVER}')"
+fi
 {
     echo "vrecord Linux tools, $(uname -m), built $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(. /etc/os-release && echo "$PRETTY_NAME") (glibc $(ldd --version | head -1 | awk '{print $NF}'))"
     echo "FFmpeg 9.0.1 + ffmpeg-ma-patch $(cat "$ROOT/Release/vendor/ffmpeg-ma/PATCH_COMMIT") + vrecord 0100-0103; DeckLink headers ${DLSDK_COMMIT}"
     echo "gtkdialog 0.8.5e; cowsay 3.8.4; timecodexml 0.2; deckcontrol 0.6; dvrescue 24.07"
     echo "MediaInfo 26.05; MediaConch 25.04; xmlstarlet 1.6.1; gnuplot 6.0.3; mpv 0.42.0 + libplacebo 7.387.0; MKVToolNix 103.0"
+    echo "libajantv2 ${AJA_TAG} (aja/, for vrecord-aja)"
     "$OUT/bin/ffmpeg-ma" -hide_banner -buildconf 2>&1 | grep -- --enable
 } > "$OUT/BUILDINFO"
 du -sh "$OUT"

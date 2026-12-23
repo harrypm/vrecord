@@ -1,5 +1,6 @@
 #include "ComponentStatus.h"
 
+#include "AjaCards.h"
 #include "DeckLinkDiscovery.h"
 #include "Platform.h"
 
@@ -15,8 +16,14 @@ namespace {
 
 // package bin first (what the backend runs), the package's other tool
 // folders, then PATH; names are given without .exe
+// among the package's tools, else beside this program (vrecord-aja in a
+// build of qt6/)
 QString locate(const QString& packageRoot, const QStringList& names) {
-    return QDir::toNativeSeparators(Platform::findTool(packageRoot, names));
+    QString found = Platform::findTool(packageRoot, names);
+    for (int i = 0; found.isEmpty() && i < names.size(); ++i) {
+        found = Platform::besideProgram(names.at(i));
+    }
+    return QDir::toNativeSeparators(found);
 }
 
 // run a tool briefly and return its combined output (empty on failure)
@@ -178,6 +185,26 @@ QVector<ComponentStatus> checkComponents(const QString& packageRoot) {
         deck.version = QStringLiteral("present");
     }
     list << deck;
+    // AJA cards (Input Mode AJA): the helper and the cards it sees
+    ComponentStatus aja = tool(packageRoot, QStringLiteral("vrecord-aja"), QStringLiteral("capture from AJA cards (AJA tab)"), false,
+                               {QStringLiteral("vrecord-aja")}, {QStringLiteral("--version")},
+                               QStringLiteral("Missing from the package bin folder - reinstall the package."));
+    if (aja.found) {
+        QByteArray json;
+        for (const QString& line : runTool(aja.path, {QStringLiteral("--list")}, packageRoot, 8000).split(QLatin1Char('\n'))) {
+            if (line.trimmed().startsWith(QLatin1Char('{'))) {
+                json = line.trimmed().toUtf8();
+            }
+        }
+        QStringList names;
+        for (const Aja::Card& card : Aja::parseList(json)) {
+            names << card.name;
+        }
+        aja.detail = names.isEmpty() ? QStringLiteral("No AJA card visible: AJA cards need AJA's driver (AJA's installer on Windows and macOS, "
+                                                      "the ajantv2 kernel module on Linux).")
+                                     : QStringLiteral("Cards: %1").arg(names.join(QStringLiteral(", ")));
+    }
+    list << aja;
     list << tool(packageRoot, QStringLiteral("mkvpropedit"), QStringLiteral("embedding the capture logs into Matroska files"), false,
                  {QStringLiteral("mkvpropedit")}, {QStringLiteral("--version")}, QStringLiteral("Install MKVToolNix."));
     list << tool(packageRoot, QStringLiteral("mediaconch"), QStringLiteral("policy checks of each recording after capture"), false,

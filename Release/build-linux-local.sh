@@ -49,11 +49,14 @@ echo "Qt: $("$QMAKE" -query QT_VERSION) ($QMAKE)"
 
 # --- DeckLink SDK headers: the pinned copy build-linux-deps.sh unpacked ---
 SDK="$DEPS/include/decklink"
+# --- libajantv2 (AJA's SDK) for vrecord-aja: build-linux-deps.sh's aja/ ---
+AJA_CMAKE="$DEPS/aja/lib/cmake/ajantv2"
 
 # --- 1. build ---
 PATH="$CLEAN_PATH" cmake -S qt6 -B qt6/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    "${PREFIX_ARGS[@]}" -DCMAKE_IGNORE_PREFIX_PATH="$BREW" -DDECKLINK_INCLUDE_DIR="$SDK"
+    "${PREFIX_ARGS[@]}" -DCMAKE_IGNORE_PREFIX_PATH="$BREW" -DDECKLINK_INCLUDE_DIR="$SDK" -Dajantv2_DIR="$AJA_CMAKE"
 PATH="$CLEAN_PATH" cmake --build qt6/build
+[ -x qt6/build/vrecord-aja ] || { echo "ERROR: vrecord-aja was not built (libajantv2 in $AJA_CMAKE?)" >&2; exit 1; }
 
 # --- 2. self-test against this checkout ---
 LOG="$HOME/.local/share/vrecord/vrecord-qt6/VrecordQt6-selftest.log"
@@ -88,6 +91,15 @@ if [ -z "${NO_APPIMAGE:-}" ]; then
         echo "AppImage end-to-end (command line): passed"
     else
         echo "ERROR: AppImage end-to-end (command line) failed - rerun: $APPIMAGE --cli --test-signal --verbose record 3" >&2
+        exit 1
+    fi
+    # an AJA card: vrecord-aja's simulated one into the preview and the backend
+    if "${CLEAN_ENV[@]}" APPIMAGE_EXTRACT_AND_RUN=1 VRECORD_AJA_SIMULATE=1 "$APPIMAGE" --cli --scratch --clean --set ID=local-aja \
+        --set DEVICE_INPUT_CHOICE=4 --set AJA_DEVICE_CHOICE=sim --set MP4_CHOICE=true --set FRAMEMD5_CHOICE=true \
+        aja-devices \; preview 3 \; record 3 \; passthrough 2 > /dev/null 2>&1; then
+        echo "AppImage AJA (simulated card, command line): passed"
+    else
+        echo "ERROR: AppImage AJA (simulated card) failed - rerun: VRECORD_AJA_SIMULATE=1 $APPIMAGE --cli --scratch --verbose --set DEVICE_INPUT_CHOICE=4 --set AJA_DEVICE_CHOICE=sim record 3" >&2
         exit 1
     fi
 fi

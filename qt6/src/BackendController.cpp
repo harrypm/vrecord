@@ -300,6 +300,31 @@ QString audioMeterFilter() {
                           "ametadata=mode=print:direct=1:file='pipe\\:2'");
 }
 
+// the live preview's outputs: the picture scaled to the pane as BGRA on
+// stdout (with wssRows of the input's first lines at full width under it,
+// for the WSS reader) and the level meters (channels 1-4 of 8 when the
+// capture channels are "4")
+QStringList previewPipeOutputs(int width, int height, int wssRows, int usedChannels) {
+    const QString pictureFilter = QStringLiteral("scale=%1:%2:flags=fast_bilinear,setsar=1,format=bgra").arg(width).arg(height);
+    const QString videoFilter = wssRows > 0
+        ? QStringLiteral("split=2[pic][wss];[pic]%1[p];[wss]crop=iw:%2:0:0,format=bgra,pad=%3:%2:0:0[w];[p][w]vstack=inputs=2")
+              .arg(pictureFilter).arg(wssRows).arg(width)
+        : pictureFilter;
+    const QString meterFilter = usedChannels == 4
+        ? QStringLiteral("pan=4c|c0=c0|c1=c1|c2=c2|c3=c3,") + audioMeterFilter()
+        : audioMeterFilter();
+    return {QStringLiteral("-map"), QStringLiteral("0:v:0"),
+            QStringLiteral("-vf"), videoFilter,
+            QStringLiteral("-an"),
+            QStringLiteral("-f"), QStringLiteral("rawvideo"),
+            QStringLiteral("-flush_packets"), QStringLiteral("1"),
+            QStringLiteral("pipe:1"),
+            // level meters: astats per 50 ms block, printed live on stderr
+            QStringLiteral("-map"), QStringLiteral("0:a:0"),
+            QStringLiteral("-af"), meterFilter,
+            QStringLiteral("-f"), QStringLiteral("null"), QStringLiteral("-")};
+}
+
 // a stereo pair choice "1/2", "3/4", ... -> 0, 1, ...
 int pairChoice(const VrecordConfig& config, const QString& key) {
     const QString choice = config.value(key, QStringLiteral("1/2"));
@@ -454,7 +479,8 @@ QString BackendController::sessionSignalWarning(const QString& logPath) {
     const QStringList lines = QString::fromUtf8(logFile.readAll()).split(QRegularExpression(QStringLiteral("[\r\n]+")), Qt::SkipEmptyParts);
     for (QString line : lines) {
         if (line.contains(QStringLiteral("The capture card reported no input signal"))
-            || line.contains(QStringLiteral("The capture card lost its input signal"))) {
+            || line.contains(QStringLiteral("The capture card lost its input signal"))
+            || line.contains(QStringLiteral("The AJA card's input did not carry"))) {
             line.remove(ansi);
             return line.trimmed();
         }
@@ -553,10 +579,23 @@ FrameFeed* BackendController::startFeed(const QString& kind, const QList<FrameFe
                 emit inputSignalPresent(present);
             }
         });
+        // the AJA preview's helper says what its input carries
+        connect(feed, &FrameFeed::sourceMessage, feed, [this, feed](const QString& line) {
+            readAjaMessage(feed, line);
+        });
     }
     connect(feed, &FrameFeed::streaming, feed, [this, isInput](const QString& label) {
         QString message = QStringLiteral("streaming (%1)").arg(label);
         if (isInput && m_previewUvc) {
+            emit inputStatus(message);
+        } else if (isInput && m_previewAja) {
+            // what the AJA card's input carries, as its helper last said
+            const QString state = m_ajaInputState;
+            if (VideoModes::forCode(state).isValid()) {
+                message = QStringLiteral("streaming (%1)").arg(describeMode(state));
+            } else if (state == QStringLiteral("none")) {
+                message = QStringLiteral("streaming (%1 - no signal)").arg(label);
+            }
             emit inputStatus(message);
         } else if (isInput) {
             // the capture has the input enabled now, so the driver's
@@ -569,8 +608,11 @@ FrameFeed* BackendController::startFeed(const QString& kind, const QList<FrameFe
             emit outputStatus(message);
         }
     });
-    connect(feed, &FrameFeed::attemptFailed, feed, [this, isInput](const QString& label, const QString& message) {
-        const QString text = QStringLiteral("%1 failed: %2").arg(label, message);
+    connect(feed, &FrameFeed::attemptFailed, feed, [this, feed, isInput](const QString& label, const QString& message) {
+        // the AJA helper's own reason (card in use, no such input) rather
+        // than ffmpeg's about the stream that never came
+        const bool ajaReason = isInput && feed == m_previewFeed && m_previewAja && !m_ajaError.isEmpty();
+        const QString text = QStringLiteral("%1 failed: %2").arg(label, ajaReason ? m_ajaError : message);
         if (isInput) {
             emit inputStatus(text);
         } else {
@@ -579,6 +621,9 @@ FrameFeed* BackendController::startFeed(const QString& kind, const QList<FrameFe
     });
     connect(feed, &FrameFeed::ended, feed, [this, feed, isInput](bool hadFrames, const QString& message) {
         QString text = hadFrames ? QStringLiteral("stopped: %1").arg(message) : QStringLiteral("could not start: %1").arg(message);
+        if (isInput && feed == m_previewFeed && m_previewAja && !m_ajaError.isEmpty()) {
+            text = hadFrames ? QStringLiteral("stopped: %1").arg(m_ajaError) : QStringLiteral("could not start: %1").arg(m_ajaError);
+        }
         if (isInput && feed == m_previewFeed && m_previewUvc && !hadFrames) {
             // a device that serves one program at a time (the GV-USB2 on
             // Windows) and is busy: say who has it. ffmpeg's own line only
@@ -693,6 +738,13 @@ bool BackendController::startRecord(const VrecordConfig& config, QString* errorM
         }
         return false;
     }
+    if (!testSignal && config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("4")
+        && config.value(QStringLiteral("AJA_DEVICE_CHOICE")).trimmed().isEmpty()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Select an AJA card on the AJA tab first.");
+        }
+        return false;
+    }
     return startShellSession(QStringLiteral("record"), {QStringLiteral("-r")}, config, errorMessage);
 }
 
@@ -766,6 +818,15 @@ bool BackendController::startShellSession(const QString& mode, const QStringList
 #else
     env.insert(QStringLiteral("PATH"), Platform::childPath(m_packageRoot, env.value(QStringLiteral("PATH"))));
 #endif
+    // an AJA card: the shell's capture runs the vrecord-aja the window found
+    // (in a build of qt6/ it is beside VrecordQt6, not among the tools)
+    if (config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("4")) {
+        const QString ajaHelper = ajaHelperPath();
+        if (!ajaHelper.isEmpty()) {
+            env.insert(QStringLiteral("PATH"), env.value(QStringLiteral("PATH")) + QDir::listSeparator()
+                                                   + QDir::toNativeSeparators(QFileInfo(ajaHelper).absolutePath()));
+        }
+    }
     const QString resources = Platform::resourcesDir(m_packageRoot);
     if (!resources.isEmpty()) {
         env.insert(QStringLiteral("VRECORD_RESOURCES"), toBashPath(resources));
@@ -794,7 +855,8 @@ bool BackendController::startShellSession(const QString& mode, const QStringList
                            && qEnvironmentVariable("VRECORD_HEADLESS") != QLatin1String("1")
                            && config.value(QStringLiteral("FFPLAY_MONITOR_CHOICE"), QStringLiteral("true")) == QStringLiteral("false")
                            && (config.value(QStringLiteral("DEVICE_INPUT_CHOICE"), QStringLiteral("0")) == QStringLiteral("0")
-                               || config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("3"));
+                               || config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("3")
+                               || config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("4"));
     if (qtMonitor) {
         startSessionMonitor(config, &env);
     }
@@ -978,7 +1040,11 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
     if (config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("3")) {
         return startUvcPreview(config, errorMessage);
     }
+    if (config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("4")) {
+        return startAjaPreview(config, errorMessage);
+    }
     m_previewUvc = false;
+    m_previewAja = false;
     m_previewFollowsFormat = false;
     const QString device = config.value(QStringLiteral("DECKLINK_INPUT_CHOICE")).trimmed();
     if (device.isEmpty()) {
@@ -1081,24 +1147,7 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
                                    QStringLiteral("-raw_format"), QStringLiteral("yuv422p10"),
                                    QStringLiteral("-audio_input"), VrecordOptions::ffmpegAudioInput(config.value(QStringLiteral("AUDIO_INPUT_CHOICE"))),
                                    QStringLiteral("-channels"), audioChannels};
-    const QString pictureFilter = QStringLiteral("scale=%1:%2:flags=fast_bilinear,setsar=1,format=bgra").arg(width).arg(height);
-    const QString videoFilter = m_previewWssRows > 0
-        ? QStringLiteral("split=2[pic][wss];[pic]%1[p];[wss]crop=iw:%2:0:0,format=bgra,pad=%3:%2:0:0[w];[p][w]vstack=inputs=2")
-              .arg(pictureFilter).arg(m_previewWssRows).arg(width)
-        : pictureFilter;
-    const QString meterFilter = usedChannels == 4
-        ? QStringLiteral("pan=4c|c0=c0|c1=c1|c2=c2|c3=c3,") + audioMeterFilter()
-        : audioMeterFilter();
-    const QStringList pipeOut{QStringLiteral("-map"), QStringLiteral("0:v:0"),
-                              QStringLiteral("-vf"), videoFilter,
-                              QStringLiteral("-an"),
-                              QStringLiteral("-f"), QStringLiteral("rawvideo"),
-                              QStringLiteral("-flush_packets"), QStringLiteral("1"),
-                              QStringLiteral("pipe:1"),
-                              // level meters: astats per 50 ms block, printed live on stderr
-                              QStringLiteral("-map"), QStringLiteral("0:a:0"),
-                              QStringLiteral("-af"), meterFilter,
-                              QStringLiteral("-f"), QStringLiteral("null"), QStringLiteral("-")};
+    const QStringList pipeOut = previewPipeOutputs(width, height, m_previewWssRows, usedChannels);
     // relay audio: the monitored stereo pair (1/2 unless chosen otherwise)
     const int pair = qBound(0, monitorPair(config), qMax(0, usedChannels / 2 - 1));
     const QStringList relayOut{QStringLiteral("-map"), QStringLiteral("0:v:0"), QStringLiteral("-map"), QStringLiteral("0:a:0"),
@@ -1170,7 +1219,7 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
         m_inputModeTimer = new QTimer(this);
         m_inputModeTimer->setInterval(2000);
         connect(m_inputModeTimer, &QTimer::timeout, this, [this] {
-            if (!isVideoPreviewActive() || !m_previewFeed->isStreaming() || m_previewUvc) {
+            if (!isVideoPreviewActive() || !m_previewFeed->isStreaming() || m_previewUvc || m_previewAja) {
                 return;
             }
             followInputMode(DeckLinkDiscovery::detectInputFormatCode(m_previewDevice, nullptr, true));
@@ -1438,6 +1487,7 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     }
 
     m_previewUvc = true;
+    m_previewAja = false;
     m_previewRelaying = false;
     m_previewEnforced = true;
     m_previewWssRows = 0;
@@ -1551,6 +1601,289 @@ void BackendController::readFieldVotes() {
         m_idetReported = order;
         emit uvcFieldOrderDetected(order, detail);
     }
+}
+
+// ---------------------------------------------------------------- AJA cards
+
+// among the package's tools; else beside this program (a build of qt6/)
+QString BackendController::ajaHelperPath() const {
+    const QString found = Platform::findTool(m_packageRoot, QStringLiteral("vrecord-aja"));
+    return found.isEmpty() ? Platform::besideProgram(QStringLiteral("vrecord-aja")) : found;
+}
+
+bool BackendController::listAjaCards(QList<Aja::Card>* cards, QString* sdk, QString* errorMessage) const {
+    if (cards) {
+        cards->clear();
+    }
+    const QString tool = ajaHelperPath();
+    if (tool.isEmpty()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("vrecord-aja (the AJA capture helper) was not found beside Vrecord's tools.");
+        }
+        return false;
+    }
+    QProcess process;
+    hideConsole(&process);
+    process.setProcessChannelMode(QProcess::SeparateChannels);
+    process.start(tool, {QStringLiteral("--list")});
+    if (!process.waitForFinished(10000)) {
+        process.kill();
+        process.waitForFinished(1000);
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("vrecord-aja --list did not answer.");
+        }
+        return false;
+    }
+    bool ok = false;
+    const QList<Aja::Card> found = Aja::parseList(process.readAllStandardOutput(), sdk, &ok);
+    if (!ok) {
+        if (errorMessage) {
+            const QString messages = QString::fromUtf8(process.readAllStandardError()).trimmed();
+            *errorMessage = messages.isEmpty() ? QStringLiteral("vrecord-aja --list gave no listing.") : messages;
+        }
+        return false;
+    }
+    if (cards) {
+        *cards = found;
+    }
+    return true;
+}
+
+QString BackendController::detectAjaInput(const VrecordConfig& config, QString* errorMessage) const {
+    const QString device = config.value(QStringLiteral("AJA_DEVICE_CHOICE")).trimmed();
+    const QString input = config.value(QStringLiteral("AJA_VIDEO_INPUT_CHOICE"), QStringLiteral("SDI 1"));
+    if (device.isEmpty()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Select an AJA card on the AJA tab first.");
+        }
+        return {};
+    }
+    // the preview's capture is on this input: what it last reported (a
+    // second open could reset the analog decoder under it)
+    if (m_previewAja && isVideoPreviewActive() && m_previewDevice == device && !m_ajaInputState.isEmpty()
+        && Aja::inputKey(m_previewConfig.value(QStringLiteral("AJA_VIDEO_INPUT_CHOICE"), QStringLiteral("SDI 1"))) == Aja::inputKey(input)) {
+        return m_ajaInputState;
+    }
+    if (isShellRunning()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("The %1 session is using the card.").arg(m_shellMode);
+        }
+        return {};
+    }
+    const QString tool = ajaHelperPath();
+    if (tool.isEmpty()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("vrecord-aja (the AJA capture helper) was not found beside Vrecord's tools.");
+        }
+        return {};
+    }
+    QProcess process;
+    hideConsole(&process);
+    process.setProcessChannelMode(QProcess::SeparateChannels);
+    process.start(tool, {QStringLiteral("--detect"), QStringLiteral("--device"), device, QStringLiteral("--input"), input,
+                         QStringLiteral("--setup"), Aja::helperSetup(config.value(QStringLiteral("AJA_NTSC_SETUP_CHOICE"))),
+                         QStringLiteral("--component"), Aja::helperComponent(config.value(QStringLiteral("AJA_COMPONENT_LEVELS_CHOICE")))});
+    if (!process.waitForFinished(10000)) {
+        process.kill();
+        process.waitForFinished(1000);
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("vrecord-aja --detect did not answer.");
+        }
+        return {};
+    }
+    const QString code = QString::fromUtf8(process.readAllStandardOutput()).trimmed();
+    if (code.isEmpty() && errorMessage) {
+        // its "vrecord-aja: error: ..." line says why
+        QString reason;
+        for (const QString& line : QString::fromUtf8(process.readAllStandardError()).split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+            if (line.contains(QStringLiteral("error: "))) {
+                reason = line.section(QStringLiteral("error: "), 1).trimmed();
+            }
+        }
+        *errorMessage = reason.isEmpty() ? QStringLiteral("vrecord-aja could not read the input.") : reason;
+    }
+    return code;
+}
+
+// The AJA card's picture comes through vrecord-aja: its live Matroska stream
+// is ffmpeg's stdin, and ffmpeg makes the pane's frames and the level meters
+// from it as for a DeckLink card. The capture runs in the input's own
+// standard (read from the card first; the chosen one while there is no
+// signal or with "Enforce manual selection"), and the helper's "input"
+// lines drive the no-signal notice and the Standard follow: a new standard
+// on the input relaunches the preview in it (followInputMode).
+bool BackendController::startAjaPreview(const VrecordConfig& config, QString* errorMessage) {
+    const QString device = config.value(QStringLiteral("AJA_DEVICE_CHOICE")).trimmed();
+    if (device.isEmpty()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Select an AJA card on the AJA tab first.");
+        }
+        return false;
+    }
+    const QString tool = ajaHelperPath();
+    if (tool.isEmpty()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("The AJA cards need vrecord-aja, which was not found beside Vrecord's tools.");
+        }
+        return false;
+    }
+    if (!QFileInfo::exists(ffmpegPath())) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Could not find ffmpeg backend at %1").arg(QDir::toNativeSeparators(ffmpegPath()));
+        }
+        return false;
+    }
+    stopFeed(m_previewFeed);
+    if (m_inputModeTimer) {
+        m_inputModeTimer->stop();
+    }
+
+    const VideoMode mode = VideoModes::forStandard(config.value(QStringLiteral("STANDARD_CHOICE")).trimmed());
+    const bool enforced = config.value(QStringLiteral("STANDARD_ENFORCE_CHOICE")) == QStringLiteral("true") && mode.isValid();
+    QString frameCode = mode.formatCode;
+    if (!enforced) {
+        const QString detected = detectAjaInput(config);
+        if (VideoModes::forCode(detected).isValid()) {
+            frameCode = detected;
+        }
+    }
+    if (frameCode.startsWith(QStringLiteral("4k")) || frameCode.startsWith(QStringLiteral("4d"))) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("UHD / 4K capture from AJA cards is not supported yet: choose an SD or HD standard on the Decklink tab.");
+        }
+        return false;
+    }
+    const VideoMode frameMode = VideoModes::forCode(frameCode);
+    if (!frameMode.isValid()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Select a standard on the Decklink tab first.");
+        }
+        return false;
+    }
+    int width = 0;
+    int height = 0;
+    VideoModes::previewSize(frameMode.height, VideoModes::displayAspect(frameMode, config.value(QStringLiteral("ASPECT_RATIO_CHOICE"))), &width, &height);
+    m_previewFrameCode = frameCode;
+    m_previewConfig = config;
+    // PAL: the first two lines at full width under the picture, for the WSS
+    // reader, as for a DeckLink card
+    m_previewWssRows = frameCode == QStringLiteral("pal") && width >= 720 ? 2 : 0;
+    m_previewPictureHeight = height;
+    m_wssFrameCounter = 0;
+    m_wssCandidate.clear();
+    m_wssStableReads = 0;
+    m_wssReported.clear();
+
+    // the recording's channel count: 2 / 8 / 16 as chosen, "4" captures 8
+    // and meters 1-4
+    const QString channelChoice = config.value(QStringLiteral("DECKLINK_AUDIO_CHANNELS_CHOICE"), QStringLiteral("8")).trimmed();
+    const QString audioChannels = VrecordOptions::decklinkCaptureChannels(channelChoice);
+    const int usedChannels = channelChoice == QStringLiteral("4") ? 4 : audioChannels.toInt();
+    const QString input = config.value(QStringLiteral("AJA_VIDEO_INPUT_CHOICE"), QStringLiteral("SDI 1"));
+    const auto helperArguments = [&](bool tenBit) {
+        return QStringList{QStringLiteral("--capture"), QStringLiteral("--device"), device, QStringLiteral("--input"), input,
+                           QStringLiteral("--standard"), frameCode,
+                           QStringLiteral("--pixel-format"), tenBit ? QStringLiteral("v210") : QStringLiteral("uyvy"),
+                           QStringLiteral("--audio"), Aja::helperAudio(config.value(QStringLiteral("AJA_AUDIO_INPUT_CHOICE"))),
+                           QStringLiteral("--channels"), audioChannels,
+                           QStringLiteral("--setup"), Aja::helperSetup(config.value(QStringLiteral("AJA_NTSC_SETUP_CHOICE"))),
+                           QStringLiteral("--component"), Aja::helperComponent(config.value(QStringLiteral("AJA_COMPONENT_LEVELS_CHOICE"))),
+                           QStringLiteral("--timecode"), QStringLiteral("none"),
+                           QStringLiteral("-o"), QStringLiteral("-")};
+    };
+    // the stream's exact rate (Matroska keeps whole microseconds: 59.94
+    // would read as 19001/317), no probing beyond the stream's header, the
+    // channels discrete (no "Guessed Channel Layout" guess)
+    const QStringList inputHead{QStringLiteral("-nostdin"), QStringLiteral("-hide_banner"),
+                                QStringLiteral("-loglevel"), QStringLiteral("warning"),
+                                QStringLiteral("-fflags"), QStringLiteral("nobuffer"),
+                                QStringLiteral("-probesize"), QStringLiteral("32"),
+                                QStringLiteral("-analyzeduration"), QStringLiteral("0"),
+                                QStringLiteral("-guess_layout_max"), QStringLiteral("0"),
+                                QStringLiteral("-r:v"), frameMode.rate(),
+                                QStringLiteral("-f"), QStringLiteral("matroska"),
+                                QStringLiteral("-i"), QStringLiteral("pipe:0")};
+    const QStringList pipeOut = previewPipeOutputs(width, height, m_previewWssRows, usedChannels);
+    // the scopes' feed: the card's 10-bit picture (v210) at the mode's
+    // raster; without it, 8-bit UYVY is enough for the pane
+    const QStringList scopeOut = scopeFeedArguments(frameMode.width, frameMode.height, 10);
+    QString name = config.value(QStringLiteral("AJA_DEVICE_NAME")).trimmed();
+    if (name.isEmpty()) {
+        name = device;
+    }
+    QList<FrameFeed::Attempt> attempts;
+    for (const bool withScopes : scopeOut.isEmpty() ? QList<bool>{false} : QList<bool>{true, false}) {
+        FrameFeed::Attempt attempt;
+        attempt.label = QStringLiteral("AJA %1, %2").arg(name, input);
+        attempt.arguments = inputHead;
+        attempt.arguments << pipeOut;
+        if (withScopes) {
+            attempt.label += QStringLiteral(" + scopes");
+            attempt.arguments << scopeOut;
+        }
+        attempt.sourceProgram = tool;
+        attempt.sourceArguments = helperArguments(withScopes);
+        attempts << attempt;
+    }
+
+    m_previewUvc = false;
+    m_previewAja = true;
+    m_previewRelaying = false;
+    m_previewEnforced = enforced;
+    m_previewFollowsFormat = false;
+    m_ajaInputState.clear();
+    m_ajaSignalMissing = false;
+    m_ajaError.clear();
+    ++m_previewGeneration;
+    m_previewFeed = startFeed(QStringLiteral("input"), attempts, width, height + m_previewWssRows, 0);
+    m_previewDevice = device;
+    emit inputStatus(QStringLiteral("starting (%1) at %2x%3").arg(attempts.first().label).arg(width).arg(height));
+    return true;
+}
+
+// vrecord-aja's messages (see qt6/aja/vrecord-aja.cpp): "input <code>" when
+// the input's standard is read and whenever it changes, "input none" while
+// there is no signal, "error: ..." when the capture cannot run
+void BackendController::readAjaMessage(FrameFeed* feed, const QString& line) {
+    if (feed != m_previewFeed || !m_previewAja) {
+        return;
+    }
+    static const QString prefix = QStringLiteral("vrecord-aja: ");
+    if (!line.startsWith(prefix)) {
+        return;
+    }
+    const QString message = line.mid(prefix.size());
+    if (message.startsWith(QStringLiteral("error: "))) {
+        m_ajaError = message.mid(7).trimmed();
+        return;
+    }
+    if (message.startsWith(QStringLiteral("capturing "))) {
+        // this attempt's capture is set up (the helper's errors all come
+        // before it): an error from the attempt before is not its reason
+        m_ajaError.clear();
+        return;
+    }
+    if (!message.startsWith(QStringLiteral("input "))) {
+        return;
+    }
+    const QString state = message.mid(6).trimmed();
+    m_ajaInputState = state;
+    if (state == QStringLiteral("none")) {
+        if (!m_ajaSignalMissing) {
+            m_ajaSignalMissing = true;
+            emit inputSignalPresent(false);
+        }
+        return;
+    }
+    if (m_ajaSignalMissing) {
+        m_ajaSignalMissing = false;
+        emit inputSignalPresent(true);
+    }
+    if (state == QStringLiteral("unsupported")) {
+        emit inputStatus(QStringLiteral("streaming (the input carries a standard Vrecord cannot capture from an AJA card - UHD / 4K is not supported yet)"));
+        return;
+    }
+    followInputMode(state);
 }
 
 void BackendController::followInputMode(const QString& detected) {

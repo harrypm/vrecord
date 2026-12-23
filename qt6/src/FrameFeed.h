@@ -29,7 +29,9 @@ public:
         QStringList arguments;
         // a program whose output is ffmpeg's input (its stdout piped to
         // ffmpeg's stdin; ffmpeg reads pipe:0): the GV-USB2 direct's
-        // gvusb2-capture. Its messages join ffmpeg's; it ends with ffmpeg
+        // gvusb2-capture, the AJA cards' vrecord-aja. Its messages join
+        // ffmpeg's (and come one by one through sourceMessage); it is asked
+        // to stop first, then ends with ffmpeg
         QString sourceProgram;
         QStringList sourceArguments;
     };
@@ -68,6 +70,8 @@ signals:
     void sourceFormatChanged(int width, int height);
     // per-channel audio levels in dBFS (only for commands that meter audio)
     void audioLevels(const QVector<float>& peakDb, const QVector<float>& rmsDb);
+    // one line of the source program's messages (whole lines, trimmed)
+    void sourceMessage(const QString& line);
 
 protected:
     void run() override;
@@ -75,7 +79,7 @@ protected:
 private:
     void deliver(const QImage& frame);
     void appendStderr(const QByteArray& data);
-    void appendSourceMessages(const QByteArray& data);
+    void appendSourceMessages(const QByteArray& data, bool flush = false);
     void log(const QString& line) const;
 
     const QString m_program;
@@ -95,6 +99,7 @@ private:
     QByteArray m_stderrTail;
     std::deque<QImage> m_delayQueue;
     QByteArray m_stderrLine;          // partial stderr line (worker thread only)
+    QByteArray m_sourceLine;          // partial source message line (worker thread only)
     bool m_outputSection = false;     // past ffmpeg's "Output #" header (worker thread only)
     bool m_rasterReported = false;    // sourceRaster sent for this launch (worker thread only)
     QVector<float> m_blockPeak;       // astats block being parsed
