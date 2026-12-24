@@ -12,6 +12,8 @@
 #  5. the installed copy updates itself: --apply runs the setup silently
 #  6. silent uninstall removes the folder, entry and Start Menu; leaves the
 #     desktop alone
+# Steps 4-6 are skipped on a machine where Vrecord is installed (see
+# installed_here below); 1-3 run everywhere.
 set -uo pipefail
 PKG="$(cd "${1:?usage: windows-update-tests.sh <package dir> <portable zip> <setup.exe>}" && pwd)"
 ZIP="$(cd "$(dirname "${2:?portable zip}")" && pwd)/$(basename "$2")"
@@ -47,6 +49,26 @@ update_test() {
 }
 report() { sed 's/^/    /' "$1/VrecordQt6-update-test.log" 2> /dev/null ; }
 show_apply_log() { [[ -n "$APPLY_LOG" ]] && sed 's/^/    apply: /' "$APPLY_LOG" 2> /dev/null ; }
+
+# shell folders by CSIDL (right even when the Desktop is redirected, e.g. OneDrive)
+DESKTOP_LNK="$(cygpath -F 16)/Vrecord.lnk"
+START_MENU="$(cygpath -F 2)/vrecord"
+# A machine where Vrecord is installed (a self-hosted runner that works as
+# the desktop user) skips steps 4-6. The silent install shares that
+# install's uninstall entry, InstallDir, Start Menu folder and update
+# settings, and points its desktop shortcut at the test copy. The uninstall
+# then removes all of them (it did on a self-hosted runner, 2026-12-23). Read before
+# step 1, so nothing the test does can change the answer. The steps run on
+# machines without Vrecord: GitHub's runners and throwaway VMs.
+installed_here() {   # the parts of a Vrecord install this machine has, one per line
+    reg query "$UNINSTKEY" > /dev/null 2>&1 && echo "uninstall entry"
+    reg query 'HKCU\Software\vrecord' /v InstallDir > /dev/null 2>&1 && echo "InstallDir"
+    reg query 'HKCU\Software\vrecord\vrecord-qt6\update' > /dev/null 2>&1 && echo "update settings"
+    [[ -e "$START_MENU" ]] && echo "Start Menu folder"
+    [[ -e "$DESKTOP_LNK" ]] && echo "desktop shortcut"
+    return 0
+}
+INSTALLED="$(installed_here | paste -sd, - | sed 's/,/, /g')"
 
 # ---- the fake release
 REL="$WORK/release"
@@ -97,46 +119,50 @@ fi
 [[ -n "$APPLY_LOG" ]] && rm -f "$APPLY_LOG"
 
 # ---- 4-6: installer
-INST="$WORK/installed/vrecord"
-# shell folders by CSIDL (right even when the Desktop is redirected, e.g. OneDrive)
-DESKTOP_LNK="$(cygpath -F 16)/Vrecord.lnk"
-START_MENU="$(cygpath -F 2)/vrecord"
-DESKTOP_BEFORE="$([[ -e "$DESKTOP_LNK" ]] && echo yes || echo no)"
-"$SETUP" /S "/D=$(win "$INST")"
-rc=$?
-if [[ $rc -eq 0 && -f "$INST/Vrecord.exe" && -f "$INST/vrecord" && -f "$INST/bin/ffmpeg-ma.exe" && -f "$INST/uninstall.exe" && ! -e "$INST/portable.txt" ]] ; then
-    pass "silent install: files in place, portable.txt removed"
+installer_tests() {
+    INST="$WORK/installed/vrecord"
+    DESKTOP_BEFORE="$([[ -e "$DESKTOP_LNK" ]] && echo yes || echo no)"
+    "$SETUP" /S "/D=$(win "$INST")"
+    rc=$?
+    if [[ $rc -eq 0 && -f "$INST/Vrecord.exe" && -f "$INST/vrecord" && -f "$INST/bin/ffmpeg-ma.exe" && -f "$INST/uninstall.exe" && ! -e "$INST/portable.txt" ]] ; then
+        pass "silent install: files in place, portable.txt removed"
+    else
+        fail "silent install (exit $rc)" ; ls "$INST" 2> /dev/null | head
+    fi
+    if ls "$INST"/VrecordQt6-*.log "$INST"/vrecord-qt6-update.ini > /dev/null 2>&1 ; then
+        fail "installer shipped run logs / local settings"
+    else
+        pass "installer ships no run logs or local settings"
+    fi
+    if reg query "$UNINSTKEY" /v DisplayVersion > /dev/null 2>&1 && [[ -f "$START_MENU/Vrecord.lnk" ]] ; then
+        pass "uninstall entry + Start Menu shortcut"
+    else
+        fail "uninstall entry / Start Menu shortcut missing ($START_MENU)"
+    fi
+    echo "OLD" > "$INST/README-WINDOWS.txt"
+    if update_test "$INST/Vrecord.exe" "$REL/latest.json" --apply && grep -q "kind=installed" "$INST/VrecordQt6-update-test.log" \
+       && wait_for_apply "$INST" && grep -q "setup exit code 0" "$APPLY_LOG" && [[ "$(head -1 "$INST/README-WINDOWS.txt")" != "OLD" ]] ; then
+        pass "installed update: verified setup ran silently into the same folder"
+    else
+        fail "installed update" ; report "$INST" ; show_apply_log
+    fi
+    # the uninstaller copies itself to %TEMP% and returns at once: wait for it
+    "$INST/uninstall.exe" /S
+    for _ in $(seq 1 120) ; do [[ -e "$INST" ]] || break ; sleep 0.5 ; done
+    if [[ ! -e "$INST" ]] && ! reg query "$UNINSTKEY" > /dev/null 2>&1 && [[ ! -e "$START_MENU" ]] \
+       && ! reg query 'HKCU\Software\vrecord\vrecord-qt6\update' > /dev/null 2>&1 ; then
+        pass "silent uninstall: folder, uninstall entry, Start Menu and update settings removed"
+    else
+        fail "silent uninstall left something behind" ; ls "$INST" 2> /dev/null | head -5
+    fi
+    DESKTOP_AFTER="$([[ -e "$DESKTOP_LNK" ]] && echo yes || echo no)"
+    [[ "$DESKTOP_BEFORE" == "$DESKTOP_AFTER" ]] && pass "desktop shortcut left as it was ($DESKTOP_AFTER)" || fail "desktop shortcut changed ($DESKTOP_BEFORE -> $DESKTOP_AFTER)"
+}
+if [[ -n "$INSTALLED" ]] ; then
+    echo "SKIP  steps 4-6 (silent install, installed update, uninstall): Vrecord is installed on this machine (${INSTALLED}), which they would take over and remove"
 else
-    fail "silent install (exit $rc)" ; ls "$INST" 2> /dev/null | head
+    installer_tests
 fi
-if ls "$INST"/VrecordQt6-*.log "$INST"/vrecord-qt6-update.ini > /dev/null 2>&1 ; then
-    fail "installer shipped run logs / local settings"
-else
-    pass "installer ships no run logs or local settings"
-fi
-if reg query "$UNINSTKEY" /v DisplayVersion > /dev/null 2>&1 && [[ -f "$START_MENU/Vrecord.lnk" ]] ; then
-    pass "uninstall entry + Start Menu shortcut"
-else
-    fail "uninstall entry / Start Menu shortcut missing ($START_MENU)"
-fi
-echo "OLD" > "$INST/README-WINDOWS.txt"
-if update_test "$INST/Vrecord.exe" "$REL/latest.json" --apply && grep -q "kind=installed" "$INST/VrecordQt6-update-test.log" \
-   && wait_for_apply "$INST" && grep -q "setup exit code 0" "$APPLY_LOG" && [[ "$(head -1 "$INST/README-WINDOWS.txt")" != "OLD" ]] ; then
-    pass "installed update: verified setup ran silently into the same folder"
-else
-    fail "installed update" ; report "$INST" ; show_apply_log
-fi
-# the uninstaller copies itself to %TEMP% and returns at once: wait for it
-"$INST/uninstall.exe" /S
-for _ in $(seq 1 120) ; do [[ -e "$INST" ]] || break ; sleep 0.5 ; done
-if [[ ! -e "$INST" ]] && ! reg query "$UNINSTKEY" > /dev/null 2>&1 && [[ ! -e "$START_MENU" ]] \
-   && ! reg query 'HKCU\Software\vrecord\vrecord-qt6\update' > /dev/null 2>&1 ; then
-    pass "silent uninstall: folder, uninstall entry, Start Menu and update settings removed"
-else
-    fail "silent uninstall left something behind" ; ls "$INST" 2> /dev/null | head -5
-fi
-DESKTOP_AFTER="$([[ -e "$DESKTOP_LNK" ]] && echo yes || echo no)"
-[[ "$DESKTOP_BEFORE" == "$DESKTOP_AFTER" ]] && pass "desktop shortcut left as it was ($DESKTOP_AFTER)" || fail "desktop shortcut changed ($DESKTOP_BEFORE -> $DESKTOP_AFTER)"
 
 [[ -n "$APPLY_LOG" ]] && rm -rf "$(dirname "$APPLY_LOG")"
 rm -rf "$WORK"

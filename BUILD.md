@@ -81,7 +81,7 @@ bash Release/ci/windows-update-tests.sh  Release/artifacts/vrecord-qt6_windows_<
 ```
 
 - **Package tests**: every bundled tool starts with only the package on `PATH`; ffmpeg-ma's DeckLink, drawtext and audio encoders work; dvpackager runs end to end. In the Qt6 package they also run `Vrecord.exe --self-test`, offscreen. Set `VRECORD_TEST_SKIP_SELFTEST=1` when a running Vrecord has the card open.
-- **Update tests**: the updater (check, download, SHA256 check, apply), the silent installer and the uninstaller, against a fake local release.
+- **Update tests**: the updater (check, download, SHA256 check, apply), the silent installer and the uninstaller, against a fake local release. On a computer where Vrecord is installed (uninstall entry, `InstallDir`, update settings, Start Menu folder or desktop shortcut), the installer, installed-update and uninstall steps are skipped and reported as `SKIP`: they share those names with the real install and would remove it. They run on computers without Vrecord, such as GitHub's runners and throwaway VMs.
 - **Screenshots**: `QT_QPA_PLATFORM=offscreen Vrecord.exe --screenshots <folder>` saves one PNG per tab. They use default settings, and any path under the home folder shows as `~`. The default test signal (SMPTE SD bars 75%, NTSC) is drawn once by the bundled ffmpeg, from the same filters the card gets, and shown running at its frame rate: in both preview panes (as if looped back to the input), the level meters and the scopes.
 
 ## Linux
