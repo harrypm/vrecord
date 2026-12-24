@@ -7,7 +7,8 @@
 #   VRECORD_BUILD=/d/vrecord-build bash Release/ci/windows-build-deps.sh
 #
 # Every download is pinned by sha256. Each step is skipped when its output
-# already exists (the CI cache keeps them between runs).
+# already exists (the CI cache keeps them between runs), but ffmpeg-ma is
+# rebuilt when its recipe changed (ffmpeg-install/ffmpeg-ma.recipe).
 set -euo pipefail
 export TMPDIR=/tmp TMP=/tmp TEMP=/tmp
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -55,7 +56,21 @@ fi
 # DeckLink IID, 0101 dshow close deadlock, 0102 dshow allow_format_change,
 # 0103 builds with Vulkan-Headers 1.4.370: FFmpeg master 8538c65284, 0104
 # DeckLink vbi_frame: the VBI lines above the SD picture),
-# built with decklink + drawtext (Release/build-ffmpeg-windows.sh flags)
+# built with decklink + drawtext (Release/build-ffmpeg-windows.sh flags).
+# Its recipe: this section, Release/build-ffmpeg-windows.sh (the configure
+# flags) and Release/vendor/ffmpeg-ma (MediaArea's patch commit and series,
+# vrecord's patches). CI's cache key changes with them; a build folder kept
+# between local builds is checked against the recipe its ffmpeg-install was
+# built from (ffmpeg-install/ffmpeg-ma.recipe), so it cannot keep an
+# ffmpeg-ma from an older patch set.
+FFMA_RECIPE="$( { awk '/^# ----------/ { p = ($NF == "ffmpeg-ma") } p' "$ROOT/Release/ci/windows-build-deps.sh"
+                  cat "$ROOT/Release/build-ffmpeg-windows.sh" "$ROOT"/Release/vendor/ffmpeg-ma/{PATCH_COMMIT,series} \
+                      "$ROOT"/Release/vendor/ffmpeg-ma/01[0-9][0-9]-*.patch
+                } | sha256sum | cut -c1-64)"
+if [[ -x "$B/ffmpeg-install/bin/ffmpeg.exe" && "$(cat "$B/ffmpeg-install/ffmpeg-ma.recipe" 2> /dev/null)" != "$FFMA_RECIPE" ]] ; then
+    echo "note: $B/ffmpeg-install was built from another recipe (Release/vendor/ffmpeg-ma or the build scripts changed): rebuilding it"
+    rm -rf "$B/ffmpeg-install"
+fi
 if [[ ! -x "$B/ffmpeg-install/bin/ffmpeg.exe" ]] ; then
     step "ffmpeg-ma"
     fetch "https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz" ffmpeg-9.0.1.tar.xz \
@@ -79,6 +94,7 @@ if [[ ! -x "$B/ffmpeg-install/bin/ffmpeg.exe" ]] ; then
     done
     echo "ok  decklink_vbi.h layout test (C and C++)"
     bash "$ROOT/Release/build-ffmpeg-windows.sh" "$B"
+    echo "$FFMA_RECIPE" > "$B/ffmpeg-install/ffmpeg-ma.recipe"
 fi
 
 # ---------------------------------------------------------------- deckcontrol

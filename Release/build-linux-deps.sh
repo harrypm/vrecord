@@ -41,10 +41,11 @@
 #   bash Release/build-linux-deps.sh [OUT_DIR]
 #     OUT_DIR (default $VRECORD_BUILD/linux-deps, VRECORD_BUILD default
 #     $HOME/vrecord-build): bin/ opt/ share/cowsay/ include/decklink/ aja/
-#     BUILDINFO
+#     BUILDINFO ffmpeg-ma.recipe
 #
 # Each tool is skipped when OUT_DIR already has it (CI caches OUT_DIR, keyed
-# on this script and Release/vendor/**); every download is pinned by sha256
+# on this script and Release/vendor/**), but ffmpeg-ma and mpv are rebuilt
+# when ffmpeg-ma's recipe changed; every download is pinned by sha256
 # and kept in $VRECORD_BUILD/downloads. The build trees in
 # $VRECORD_BUILD/linux-deps-work are removed once everything is checked
 # (KEEP_WORK=1 keeps them).
@@ -135,6 +136,19 @@ fi
 
 # ---------------------------------------------------------------- ffmpeg-ma
 FFLIBS="$WORK/ffmpeg-install"
+# ffmpeg-ma's recipe: this section (the FFmpeg release, the configure flags)
+# and Release/vendor/ffmpeg-ma (MediaArea's patch commit and series, vrecord's
+# patches). CI's cache key changes with them; a folder kept between local
+# builds is checked against the recipe its ffmpeg-ma was built from
+# (OUT_DIR/ffmpeg-ma.recipe), so it cannot keep one from an older patch set.
+# Rebuilt: ffmpeg-ma and mpv, which links its libav*.
+FFMA_RECIPE="$( { awk '/^# ----------/ { p = ($NF == "ffmpeg-ma") } p' "$ROOT/Release/build-linux-deps.sh"
+                  cat "$ROOT"/Release/vendor/ffmpeg-ma/{PATCH_COMMIT,series} "$ROOT"/Release/vendor/ffmpeg-ma/01[0-9][0-9]-*.patch
+                } | sha256sum | cut -c1-64)"
+if [[ -x "$OUT/bin/ffmpeg-ma" && "$(cat "$OUT/ffmpeg-ma.recipe" 2> /dev/null)" != "$FFMA_RECIPE" ]] ; then
+    echo "note: $OUT/bin/ffmpeg-ma was built from another recipe (Release/vendor/ffmpeg-ma or this script changed): rebuilding it and mpv"
+    rm -f "$OUT"/bin/{ffmpeg,ffplay,ffprobe}-ma "$OUT/bin/mpv"
+fi
 if [[ ! -x "$OUT/bin/ffmpeg-ma" ]] || [[ ! -x "$OUT/bin/mpv" && ! -f "$FFLIBS/lib/libavcodec.a" ]] ; then
     # nv-codec-headers (header only): NVDEC / NVENC without the CUDA toolkit
     NVH=n12.2.72.0
@@ -208,6 +222,7 @@ if [[ ! -x "$OUT/bin/ffmpeg-ma" ]] || [[ ! -x "$OUT/bin/mpv" && ! -f "$FFLIBS/li
     for prog in ffmpeg ffplay ffprobe ; do
         install -m755 "$WORK/ffmpeg-install/bin/$prog" "$OUT/bin/${prog}-ma"
     done
+    echo "$FFMA_RECIPE" > "$OUT/ffmpeg-ma.recipe"
 fi
 
 # ---------------------------------------------------------------- gtkdialog

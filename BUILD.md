@@ -41,7 +41,7 @@ pacman -S --needed $(printf 'mingw-w64-ucrt-x86_64-%s ' toolchain cmake ninja pk
 VRECORD_BUILD=$HOME/vrecord-build bash Release/ci/windows-build-deps.sh
 ```
 
-This builds everything the package bundles from pinned, checksummed sources: ffmpeg-ma with DeckLink, drawtext, libopus and libopenjpeg; gtkdialog with Vrecord's Windows patch; xmlstarlet; deckcontrol; MediaInfo; MediaConch; DVRescue; mpv; MKVToolNix; libajantv2 (AJA's SDK, for vrecord-aja); fonts and cowsay. Steps whose output already exists are skipped. The DeckLink SDK headers are needed for ffmpeg-ma and deckcontrol.
+This builds everything the package bundles from pinned, checksummed sources: ffmpeg-ma with DeckLink, drawtext, libopus and libopenjpeg; gtkdialog with Vrecord's Windows patch; xmlstarlet; deckcontrol; MediaInfo; MediaConch; DVRescue; mpv; MKVToolNix; libajantv2 (AJA's SDK, for vrecord-aja); fonts and cowsay. Steps whose output already exists are skipped, but ffmpeg-ma is rebuilt when its recipe changed (see [ffmpeg-ma in a kept tools folder](#ffmpeg-ma-in-a-kept-tools-folder)). The DeckLink SDK headers are needed for ffmpeg-ma and deckcontrol.
 
 ### 3. Packages
 
@@ -111,7 +111,7 @@ VRECORD_PACKAGE_ROOT=$PWD PATH=$HOME/vrecord-build/linux-deps/bin:$PATH \
   qt6/build/VrecordQt6 --cli --test-signal --report matrix.json matrix 2
 ```
 
-Every tool in the Qt6 packages is vendored: `Release/build-linux-deps.sh` builds it from a sha256-pinned source, or unpacks a pinned upstream binary, into `~/vrecord-build/linux-deps`. Neither Homebrew nor apt supplies any shipped binary; apt provides only the build packages listed at the top of the script. Each tool is built once and then cached, and CI caches the folder keyed on the script and `Release/vendor/**`.
+Every tool in the Qt6 packages is vendored: `Release/build-linux-deps.sh` builds it from a sha256-pinned source, or unpacks a pinned upstream binary, into `~/vrecord-build/linux-deps`. Neither Homebrew nor apt supplies any shipped binary; apt provides only the build packages listed at the top of the script. Each tool is built once and then cached, and CI caches the folder keyed on the script and `Release/vendor/**`. ffmpeg-ma and mpv are rebuilt when ffmpeg-ma's recipe changed (see [ffmpeg-ma in a kept tools folder](#ffmpeg-ma-in-a-kept-tools-folder)).
 
 | Tool | Version | Source |
 |---|---|---|
@@ -160,6 +160,18 @@ gtkdialog, MKVToolNix and dvrescue have no arm64 builds, so every macOS package 
 | Linux | `Release/build-linux-deps.sh` | The layout unit test runs after patching. Then `decklink_vbi_e2e.sh` runs the built ffmpeg-ma against `fake_decklink.cpp`, a stand-in `libDeckLinkAPI.so`, and `check_vbi_frame.py` checks every row of the frames. It covers PAL and NTSC, 8 and 10 bit, missing lines, no signal, refused modes and FFV1 recordings. |
 
 To run the end-to-end test by hand (Linux): `bash Release/vendor/ffmpeg-ma/tests/decklink_vbi_e2e.sh <ffmpeg-ma> <DeckLink SDK include folder>`. The CI deps caches are keyed on `Release/vendor/`, so editing a test there rebuilds the deps on every platform.
+
+### ffmpeg-ma in a kept tools folder
+
+A tools folder kept between local builds gets a new ffmpeg-ma when ffmpeg-ma's recipe changes: the FFmpeg release and configure flags in the deps script, and `Release/vendor/ffmpeg-ma` (MediaArea's patch commit and series, Vrecord's patches). Without this, a folder built before a new patch, such as 0104, keeps an ffmpeg-ma without it.
+
+| Platform | Script | What it does |
+|---|---|---|
+| Windows | `Release/ci/windows-build-deps.sh` | Compares the recipe with `ffmpeg-install/ffmpeg-ma.recipe` (its configure flags are in `Release/build-ffmpeg-windows.sh`) and rebuilds `ffmpeg-install` when they differ. |
+| macOS | `Release/build-ffmpeg-macos.sh` | Builds ffmpeg-ma every time it runs. |
+| Linux | `Release/build-linux-deps.sh` | Compares the recipe with `ffmpeg-ma.recipe` in its output folder and rebuilds ffmpeg-ma and mpv, which links ffmpeg-ma's libraries, when they differ. |
+
+A folder made before these stamps has none, so its ffmpeg-ma is rebuilt once. Other tools are rebuilt only when they are missing: after changing another tool's pin or patch, delete that tool from the folder.
 
 ## AJA cards (vrecord-aja)
 
