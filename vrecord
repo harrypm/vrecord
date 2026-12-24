@@ -4857,7 +4857,11 @@ STANDARD_PAL_ACCESS_DEINTERLACED_TEST='
         <rule name="Is the frame rate 25.000?" value="FrameRate" tracktype="Video" operator="=">25.000</rule>
         <rule name="Is the scan type progressive?" value="ScanType" tracktype="Video" operator="=">Progressive</rule>
         <rule name="Are the colour primaries BT.601 PAL?" value="colour_primaries" tracktype="Video" operator="=">BT.601 PAL</rule>
-        <rule name="Are the matrix coefficients BT.601?" value="matrix_coefficients" tracktype="Video" operator="=">BT.601</rule>
+        <policy type="or" name="Are the matrix coefficients BT.601, BT.470 System B, BT.470 System G?">
+            <rule name="Are the matrix coefficients BT.470 System B, BT.470 System G?" value="matrix_coefficients" tracktype="Video" operator="=">BT.470 System B, BT.470 System G</rule>
+            <rule name="Are the matrix coefficients BT.470 System B/G?" value="matrix_coefficients" tracktype="Video" operator="=">BT.470 System B/G</rule>
+            <rule name="Are the matrix coefficients BT.601?" value="matrix_coefficients" tracktype="Video" operator="=">BT.601</rule>
+        </policy>
     </policy>
 '
 
@@ -4949,7 +4953,9 @@ MC_MP4_START
             else
                 echo "${STANDARD_NTSC_ACCESS_DEINTERLACED_TEST}" >> "${MP4_POLICY_TMP}"
             fi
-        elif [[ "${STANDARD}" = "pal" ]] ; then
+        elif [[ "${STANDARD}" = "pal " ]] ; then
+            # (STANDARD is "pal " with a space: "pal" never matched, so the
+            # PAL access rules were never checked)
             if [[ -n "${MP4_VBI_KEPT}" ]] ; then
                 echo "${STANDARD_PAL_ACCESS_DEINTERLACED_TEST//576/608}" >> "${MP4_POLICY_TMP}"
             else
