@@ -72,6 +72,10 @@ signals:
     void audioLevels(const QVector<float>& peakDb, const QVector<float>& rmsDb);
     // one line of the source program's messages (whole lines, trimmed)
     void sourceMessage(const QString& line);
+    // ffmpeg-ma's DeckLink VBI frame (vbi_frame, vrecord patch 0104) says
+    // which VBI lines the card gives, from "VBI frame: " on: on the first
+    // frame with a signal and whenever that changes
+    void vbiFrameReport(const QString& text);
 
 protected:
     void run() override;

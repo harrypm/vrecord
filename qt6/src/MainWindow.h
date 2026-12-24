@@ -158,6 +158,8 @@ private:
     void rebuildConnectorCombos();
     QComboBox* makeCombo(const QStringList& items);
     QCheckBox* makeCheckBox(const QString& label);
+    void updateUvcVbiNote();
+    void updateDeckVbiState();
     QLineEdit* makeLineEdit();
     void setComboValue(QComboBox* combo, const QString& value);
     void setChoice(QComboBox* combo, const QString& value, const QString& fallback);
@@ -242,6 +244,19 @@ private:
     QComboBox* m_uvcScanCombo = nullptr;
     QCheckBox* m_uvcFollowCheck = nullptr;   // follow the input's standard and field order
     QComboBox* m_uvcRecordCombo = nullptr;
+    // VBI pin mode (720x608 PAL / 720x512 NTSC: 32 VBI rows above the picture)
+    QLabel* m_uvcVbiNote = nullptr;            // what the device offers
+    QCheckBox* m_uvcVbiPreviewCheck = nullptr; // UVC_VBI_PREVIEW: the VBI rows in the preview
+    QCheckBox* m_uvcVbiAccessCropCheck = nullptr; // UVC_VBI_ACCESS_CROP: picture only in the access MP4
+    // DeckLink: VBI lines carried into the picture (DECKLINK_VBI_LINE_1-3)
+    QList<QComboBox*> m_deckVbiLineCombos;
+    QLabel* m_deckVbiNote = nullptr;
+    // DeckLink VBI frame: every VBI line the card gives above the SD picture
+    // (ffmpeg-ma's vbi_frame, 720x608 PAL / 720x512 NTSC)
+    QCheckBox* m_deckVbiFrameCheck = nullptr;      // DECKLINK_VBI_FRAME
+    QCheckBox* m_deckVbiPreviewCheck = nullptr;    // DECKLINK_VBI_PREVIEW: the VBI rows in the preview
+    QCheckBox* m_deckVbiAccessCropCheck = nullptr; // DECKLINK_VBI_ACCESS_CROP: picture only in the access MP4
+    QLabel* m_deckVbiFrameNote = nullptr;
     class UvcControls* m_uvcControls = nullptr;   // OBS-style device controls
     // the device controls are one widget, shown where it is used: under the
     // input preview (Video Preview tab, Input Mode UVC) or on the UVC tab

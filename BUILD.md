@@ -115,7 +115,7 @@ Every tool in the Qt6 packages is vendored: `Release/build-linux-deps.sh` builds
 
 | Tool | Version | Source |
 |---|---|---|
-| ffmpeg-ma, ffplay-ma, ffprobe-ma | FFmpeg 9.0.1 + ffmpeg-ma patch set + Vrecord's `Release/vendor/ffmpeg-ma/01xx` patches (Windows DeckLink IID; DirectShow close deadlock and format change; builds with Vulkan-Headers 1.4.370) | built (DeckLink, drawtext, x264 / OpenH264 / Opus / OpenJPEG, VAAPI / VDPAU / NVDEC, ALSA / Pulse / V4L2) |
+| ffmpeg-ma, ffplay-ma, ffprobe-ma | FFmpeg 9.0.1 + ffmpeg-ma patch set + Vrecord's `Release/vendor/ffmpeg-ma/01xx` patches (Windows DeckLink IID; DirectShow close deadlock and format change; builds with Vulkan-Headers 1.4.370; DeckLink `vbi_frame`, the VBI lines above the SD picture) | built (DeckLink, drawtext, x264 / OpenH264 / Opus / OpenJPEG, VAAPI / VDPAU / NVDEC, ALSA / Pulse / V4L2) |
 | DeckLink SDK headers | MediaArea/decklink-sdk-headers 27a47e38 | pinned archive |
 | mpv | 0.42.0 + libplacebo 7.387.0 | built against the libav\* above (Meson 1.12.1) |
 | gtkdialog | 0.8.5e | built (GTK2) |
@@ -148,6 +148,18 @@ ARCH=arm64 ./Release/build-mac-app.sh    # -> Release/artifacts/vrecord-gtk_<ver
 ```
 
 gtkdialog, MKVToolNix and dvrescue have no arm64 builds, so every macOS package uses their x86_64 versions, which run under Rosetta 2 on Apple silicon. Signing needs `MACOS_CODESIGN_IDENTITY` (CI builds are unsigned).
+
+## DeckLink VBI lines (ffmpeg-ma patch 0104)
+
+`Release/vendor/ffmpeg-ma/0104-decklink_dec-vbi-frame.patch` gives ffmpeg-ma's DeckLink input the option `vbi_frame`. With it, SD frames carry the card's vertical blanking lines above the picture: 720x608 for PAL, 720x512 for NTSC. The lines are read from the card's ancillary buffer through the DeckLink SDK. Its tests are in `Release/vendor/ffmpeg-ma/tests/` and need no card:
+
+| Platform | Checked by | What |
+|---|---|---|
+| Windows | `Release/ci/windows-build-deps.sh`, `Release/ci/windows-package-tests.sh` | The layout unit test (`decklink_vbi_test.c`, as C and as C++) runs after patching. The package's ffmpeg-ma has the option. |
+| macOS | `Release/build-ffmpeg-macos.sh` | The layout unit test runs after patching. The built ffmpeg-ma has the option. |
+| Linux | `Release/build-linux-deps.sh` | The layout unit test runs after patching. Then `decklink_vbi_e2e.sh` runs the built ffmpeg-ma against `fake_decklink.cpp`, a stand-in `libDeckLinkAPI.so`, and `check_vbi_frame.py` checks every row of the frames. It covers PAL and NTSC, 8 and 10 bit, missing lines, no signal, refused modes and FFV1 recordings. |
+
+To run the end-to-end test by hand (Linux): `bash Release/vendor/ffmpeg-ma/tests/decklink_vbi_e2e.sh <ffmpeg-ma> <DeckLink SDK include folder>`. The CI deps caches are keyed on `Release/vendor/`, so editing a test there rebuilds the deps on every platform.
 
 ## AJA cards (vrecord-aja)
 

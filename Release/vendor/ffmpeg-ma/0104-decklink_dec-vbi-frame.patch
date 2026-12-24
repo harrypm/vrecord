@@ -1,0 +1,497 @@
+avdevice/decklink_dec: vbi_frame - the card's VBI lines above the SD picture
+
+New option vbi_frame (default off). For SD capture (format code pal or
+ntsc, raw_format uyvy422 or yuv422p10) each video frame carries the card's
+vertical blanking lines above the picture, at the D-10 / IMX archive sizes:
+
+  pal   720x608: 32 rows, lines 7-22 and 320-335, then the 576-line picture
+  ntsc  720x512: 26 rows, lines 8-20 and 270-282, then the whole 486-line
+        picture
+
+The VBI rows alternate between the fields in the picture's field order (pal
+upper field first: row 0 is line 7, row 1 line 320; ntsc lower field first:
+row 0 is line 270, row 1 line 8), so the frame is still one interlaced
+picture.
+
+The lines come from the frame's ancillary buffer
+(IDeckLinkVideoFrameAncillary::GetBufferForVerticalBlankingLine), in the
+picture's pixel format. A line the card does not give is black. The log
+says at warning level which lines the card gives, on the first frame with
+a signal and whenever that changes. The DeckLink SDK documents ancillary
+capture for SDI inputs and says that the lines a card gives depend on the
+model; the option takes whatever the card gives, so the log of one run
+shows what a card and input provide.
+
+Frames without a signal get black VBI rows. With signal_loss_action repeat
+the repeated frame's VBI rows repeat with its picture. A card that gives
+VANC only with 10-bit frames (BMDDeckLinkVANCRequires10BitYUVVideoFrames)
+gets a warning when capturing at 8 bits.
+
+Each frame is copied into a pooled buffer, because the card's frame holds
+only the picture. libavdevice/decklink_vbi.h holds the layout and the copy
+in plain C with no SDK types. The vrecord repository's
+Release/vendor/ffmpeg-ma/tests/ has a unit test of that header and an
+end-to-end test of ffmpeg-ma against a stand-in libDeckLinkAPI.so.
+---
+--- a/doc/indevs.texi
++++ b/doc/indevs.texi
+@@ -420,6 +420,17 @@ KLV VANC packets are joined based on MID and PSC fields and aggregated into
+ one KLV packet.
+ Defaults to @option{false}.
+ 
++@item vbi_frame (@emph{bool})
++If set to @option{true}, SD video comes with the vertical blanking lines above
++the picture, read from the card's ancillary buffer, as in the D-10 / IMX
++archive rasters: 720x608 for @samp{pal} (32 rows, lines 7-22 and 320-335) and
++720x512 for @samp{ntsc} (26 rows, lines 8-20 and 270-282, above the whole
++486-line picture). A line the card does not give is black, and the log says
++which lines it gives. Needs format code @samp{pal} or @samp{ntsc} and raw
++format @samp{uyvy422} or @samp{yuv422p10}. The DeckLink SDK documents
++ancillary capture for SDI inputs.
++Defaults to @option{false}.
++
+ @end table
+ 
+ @subsection Examples
+--- a/libavdevice/decklink_common.h
++++ b/libavdevice/decklink_common.h
+@@ -52,7 +52,9 @@ extern "C" {
+ #include "libavfilter/ccfifo.h"
+ }
+ #include "libavutil/thread.h"
++#include "libavutil/buffer.h"
+ #include "decklink_common_c.h"
++#include "decklink_vbi.h"
+ #if CONFIG_LIBKLVANC
+ #include "libklvanc/vanc.h"
+ #endif
+@@ -191,6 +193,15 @@ struct decklink_ctx {
+     int channels;
+     int audio_depth;
+     unsigned long tc_seen;    // used with option wait_for_tc
++
++    /* VBI frame (option vbi_frame): the card's VBI lines above the SD picture */
++    DecklinkVbiLayout vbi_layout;   // rows 0: off
++    AVBufferPool *vbi_pool;         // frames of row_bytes * (picture + VBI rows)
++    int vbi_row_bytes;
++    int vbi_pic_rows;
++    uint64_t vbi_got;               // the rows the card gave, as last reported
++    int vbi_reports;
++    int vbi_format_warned;
+ };
+ 
+ typedef enum { DIRECTION_IN, DIRECTION_OUT} decklink_direction_t;
+--- a/libavdevice/decklink_common_c.h
++++ b/libavdevice/decklink_common_c.h
+@@ -75,6 +75,7 @@ struct decklink_cctx {
+     int timing_offset;
+     int wait_for_tc;
+     DecklinkSignalLossAction signal_loss_action;
++    int vbi_frame;
+ };
+ 
+ #endif /* AVDEVICE_DECKLINK_COMMON_C_H */
+--- a/libavdevice/decklink_dec.cpp
++++ b/libavdevice/decklink_dec.cpp
+@@ -116,6 +116,107 @@ static VANCLineNumber vanc_line_numbers[] = {
+     {bmdModeUnknown, 0, -1, -1, -1}
+ };
+ 
++/* VBI frame (option vbi_frame, see decklink_vbi.h): one line of the card's
++ * ancillary buffer, in the picture's pixel format */
++static int decklink_vbi_get_line(void *opaque, int line, const uint8_t **buf)
++{
++    IDeckLinkVideoFrameAncillary *anc = (IDeckLinkVideoFrameAncillary *)opaque;
++    void *p = NULL;
++
++    if (anc->GetBufferForVerticalBlankingLine(line, &p) != S_OK || !p)
++        return -1;
++    *buf = (const uint8_t *)p;
++    return 0;
++}
++
++/* Says which VBI lines the card gives: on the first frame with a signal and
++ * whenever that changes (20 times at most). Warning level, so that a capture
++ * run at -loglevel warning shows it. */
++static void decklink_vbi_report(AVFormatContext *avctx, struct decklink_ctx *ctx, uint64_t got)
++{
++    const DecklinkVbiLayout *l = &ctx->vbi_layout;
++    const uint64_t all = ((uint64_t)1 << l->rows) - 1;
++    char lines[256];
++    int n;
++
++    if (ctx->vbi_reports && got == ctx->vbi_got)
++        return;
++    ctx->vbi_got = got;
++    if (++ctx->vbi_reports > 20) {
++        if (ctx->vbi_reports == 21)
++            av_log(avctx, AV_LOG_WARNING, "VBI frame: the VBI lines the card gives keep changing; "
++                   "further changes are not reported\n");
++        return;
++    }
++    n = decklink_vbi_describe(lines, sizeof(lines), l, got);
++    if (got == all) {
++        av_log(avctx, AV_LOG_WARNING, "VBI frame: the card gives all %d VBI lines (%s)\n", n, lines);
++    } else if (!got) {
++        av_log(avctx, AV_LOG_WARNING, "VBI frame: the card gives none of the %d VBI lines, so the VBI rows "
++               "are black. The DeckLink SDK documents ancillary capture for SDI inputs; which lines a card "
++               "gives depends on the model and the input.\n", l->rows);
++    } else {
++        char black[256];
++        decklink_vbi_describe(black, sizeof(black), l, all & ~got);
++        av_log(avctx, AV_LOG_WARNING, "VBI frame: the card gives %d of the %d VBI lines (%s); black: %s\n",
++               n, l->rows, lines, black);
++    }
++}
++
++/* The VBI frame for one captured frame, in a buffer of its own (the card's
++ * frame holds the picture only): the VBI rows from the card's ancillary
++ * buffer, black where it has none, then the picture. videoFrame is the frame
++ * in hand: with signal_loss_action repeat, the last frame with a signal, whose
++ * VBI rows repeat with its picture. */
++static int decklink_vbi_frame(AVFormatContext *avctx, struct decklink_ctx *ctx,
++                              IDeckLinkVideoInputFrame_v14_2_1 *videoFrame,
++                              const uint8_t *picture, int no_video, AVPacket *pkt)
++{
++    const int row_bytes = videoFrame->GetRowBytes();
++    const int pic_rows  = videoFrame->GetHeight();
++    const int rows      = ctx->vbi_layout.rows;
++    const size_t size   = (size_t)row_bytes * (pic_rows + rows);
++    const int signal    = !(videoFrame->GetFlags() & bmdFrameHasNoInputSource);
++    IDeckLinkVideoFrameAncillary *anc = NULL;
++    AVBufferRef *buf;
++    uint64_t got;
++
++    if (!ctx->vbi_pool || row_bytes != ctx->vbi_row_bytes || pic_rows != ctx->vbi_pic_rows) {
++        /* first frame (or a new frame size): a pool of whole frames; the
++         * old pool goes when its last frame is freed */
++        av_buffer_pool_uninit(&ctx->vbi_pool);
++        ctx->vbi_pool = av_buffer_pool_init(size + AV_INPUT_BUFFER_PADDING_SIZE, av_buffer_allocz);
++        ctx->vbi_row_bytes = row_bytes;
++        ctx->vbi_pic_rows  = pic_rows;
++        if (!ctx->vbi_pool)
++            return AVERROR(ENOMEM);
++    }
++    buf = av_buffer_pool_get(ctx->vbi_pool);
++    if (!buf)
++        return AVERROR(ENOMEM);
++    if (signal && videoFrame->GetAncillaryData(&anc) == S_OK && anc &&
++        anc->GetPixelFormat() != videoFrame->GetPixelFormat()) {
++        if (!ctx->vbi_format_warned) {
++            ctx->vbi_format_warned = 1;
++            av_log(avctx, AV_LOG_WARNING, "VBI frame: the card's VBI lines are not in the picture's "
++                   "pixel format, so the VBI rows are black\n");
++        }
++        anc->Release();
++        anc = NULL;
++    }
++    got = decklink_vbi_fill(buf->data, &ctx->vbi_layout, row_bytes,
++                            videoFrame->GetPixelFormat() == bmdFormat10BitYUV,
++                            anc ? decklink_vbi_get_line : NULL, anc, picture, pic_rows);
++    if (anc)
++        anc->Release();
++    if (!no_video)
++        decklink_vbi_report(avctx, ctx, got);
++    pkt->buf  = buf;
++    pkt->data = buf->data;
++    pkt->size = (int)size;
++    return 0;
++}
++
+ class decklink_allocator : public IDeckLinkMemoryAllocator_v14_2_1
+ {
+ public:
+@@ -1014,9 +1115,17 @@ HRESULT decklink_input_callback::VideoInputFrameArrived(
+             }
+         }
+ 
+-        pkt.buf = av_buffer_create(pkt.data, pkt.size, decklink_object_free, videoFrame, 0);
+-        if (pkt.buf)
+-            videoFrame->AddRef();
++        if (ctx->vbi_layout.rows) {
++            if (decklink_vbi_frame(avctx, ctx, videoFrame, (const uint8_t *)frameBytes, no_video, &pkt) < 0) {
++                av_packet_unref(&pkt);
++                ++ctx->dropped;
++                return S_OK;
++            }
++        } else {
++            pkt.buf = av_buffer_create(pkt.data, pkt.size, decklink_object_free, videoFrame, 0);
++            if (pkt.buf)
++                videoFrame->AddRef();
++        }
+ 
+         if (ff_decklink_packet_queue_put(&ctx->queue, &pkt) < 0) {
+             ++ctx->dropped;
+@@ -1124,6 +1233,7 @@ av_cold int ff_decklink_read_close(AVFormatContext *avctx)
+ 
+     ff_decklink_cleanup(avctx);
+     ff_decklink_packet_queue_end(&ctx->queue);
++    av_buffer_pool_uninit(&ctx->vbi_pool);
+ 
+     av_freep(&cctx->ctx);
+ 
+@@ -1261,6 +1371,28 @@ av_cold int ff_decklink_read_header(AVFormatContext *avctx)
+         goto error;
+     }
+ 
++    if (cctx->vbi_frame) {
++        DECKLINK_BOOL vanc_10bit = false;
++        const char *why = NULL;
++
++        if (ctx->bmd_mode != bmdModePAL && ctx->bmd_mode != bmdModeNTSC)
++            why = "it needs the SD interlaced mode pal or ntsc";
++        else if (ctx->raw_format != bmdFormat8BitYUV && ctx->raw_format != bmdFormat10BitYUV)
++            why = "it needs raw_format uyvy422 or yuv422p10";
++        if (why) {
++            av_log(avctx, AV_LOG_ERROR, "Cannot capture the VBI frame: %s\n", why);
++            ret = AVERROR(EINVAL);
++            goto error;
++        }
++        decklink_vbi_layout(&ctx->vbi_layout, ctx->bmd_mode == bmdModePAL ? 625 : 525);
++        if (ctx->raw_format == bmdFormat8BitYUV &&
++            ctx->attr->GetFlag(BMDDeckLinkVANCRequires10BitYUVVideoFrames, &vanc_10bit) == S_OK && vanc_10bit)
++            av_log(avctx, AV_LOG_WARNING, "VBI frame: this card gives VBI lines only with 10-bit capture "
++                   "(raw_format yuv422p10); at 8 bits the VBI rows will be black\n");
++        av_log(avctx, AV_LOG_INFO, "VBI frame: %d VBI rows above the picture, 720x%d\n",
++               ctx->vbi_layout.rows, ctx->bmd_height + ctx->vbi_layout.rows);
++    }
++
+ #if !CONFIG_LIBZVBI
+     if (ctx->teletext_lines && ctx->bmd_mode == bmdModePAL) {
+         av_log(avctx, AV_LOG_ERROR, "Libzvbi support is needed for capturing SD PAL teletext, please recompile FFmpeg.\n");
+@@ -1291,7 +1423,7 @@ av_cold int ff_decklink_read_header(AVFormatContext *avctx)
+     }
+     st->codecpar->codec_type  = AVMEDIA_TYPE_VIDEO;
+     st->codecpar->width       = ctx->bmd_width;
+-    st->codecpar->height      = ctx->bmd_height;
++    st->codecpar->height      = ctx->bmd_height + ctx->vbi_layout.rows;   /* the VBI frame's rows on top */
+ 
+     st->time_base.den      = ctx->bmd_tb_den;
+     st->time_base.num      = ctx->bmd_tb_num;
+@@ -1301,25 +1433,25 @@ av_cold int ff_decklink_read_header(AVFormatContext *avctx)
+     case bmdFormat8BitYUV:
+         st->codecpar->codec_id    = AV_CODEC_ID_RAWVIDEO;
+         st->codecpar->format      = AV_PIX_FMT_UYVY422;
+-        st->codecpar->bit_rate    = av_rescale(ctx->bmd_width * ctx->bmd_height * 16, st->time_base.den, st->time_base.num);
++        st->codecpar->bit_rate    = av_rescale(st->codecpar->width * st->codecpar->height * 16, st->time_base.den, st->time_base.num);
+         break;
+     case bmdFormat10BitYUV:
+         st->codecpar->codec_id    = AV_CODEC_ID_V210;
+-        st->codecpar->bit_rate    = av_rescale(ctx->bmd_width * ctx->bmd_height * 64, st->time_base.den, st->time_base.num * 3);
++        st->codecpar->bit_rate    = av_rescale(st->codecpar->width * st->codecpar->height * 64, st->time_base.den, st->time_base.num * 3);
+         break;
+     case bmdFormat8BitARGB:
+         st->codecpar->codec_id    = AV_CODEC_ID_RAWVIDEO;
+         st->codecpar->format      = AV_PIX_FMT_0RGB;
+-        st->codecpar->bit_rate    = av_rescale(ctx->bmd_width * ctx->bmd_height * 32, st->time_base.den, st->time_base.num);
++        st->codecpar->bit_rate    = av_rescale(st->codecpar->width * st->codecpar->height * 32, st->time_base.den, st->time_base.num);
+         break;
+     case bmdFormat8BitBGRA:
+         st->codecpar->codec_id    = AV_CODEC_ID_RAWVIDEO;
+         st->codecpar->format      = AV_PIX_FMT_BGR0;
+-        st->codecpar->bit_rate    = av_rescale(ctx->bmd_width * ctx->bmd_height * 32, st->time_base.den, st->time_base.num);
++        st->codecpar->bit_rate    = av_rescale(st->codecpar->width * st->codecpar->height * 32, st->time_base.den, st->time_base.num);
+         break;
+     case bmdFormat10BitRGB:
+         st->codecpar->codec_id    = AV_CODEC_ID_R210;
+-        st->codecpar->bit_rate    = av_rescale(ctx->bmd_width * ctx->bmd_height * 30, st->time_base.den, st->time_base.num);
++        st->codecpar->bit_rate    = av_rescale(st->codecpar->width * st->codecpar->height * 30, st->time_base.den, st->time_base.num);
+         break;
+     default:
+         char fourcc_str[AV_FOURCC_MAX_STRING_SIZE] = {0};
+--- a/libavdevice/decklink_dec_c.c
++++ b/libavdevice/decklink_dec_c.c
+@@ -106,6 +106,7 @@ static const AVOption options[] = {
+     { "none", "do not do anything (usually leads to black frames)", 0,  AV_OPT_TYPE_CONST, { .i64 = SIGNAL_LOSS_NONE }, 0, 0, DEC, .unit = "signal_loss_action"},
+     { "bars", "draw color bars (only supported for 8-bit signals)", 0,  AV_OPT_TYPE_CONST, { .i64 = SIGNAL_LOSS_BARS }, 0, 0, DEC, .unit = "signal_loss_action"},
+     { "repeat", "repeat the last video frame", 0,  AV_OPT_TYPE_CONST, { .i64 = SIGNAL_LOSS_REPEAT }, 0, 0, DEC, .unit = "signal_loss_action"},
++    { "vbi_frame",     "SD only: the card's vertical blanking lines above the picture (720x608 PAL, 720x512 NTSC)", OFFSET(vbi_frame), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, DEC },
+     { NULL },
+ };
+ 
+--- /dev/null
++++ b/libavdevice/decklink_vbi.h
+@@ -0,0 +1,183 @@
++/*
++ * Blackmagic DeckLink input: the VBI frame (option vbi_frame)
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/*
++ * The VBI frame is the SD picture with rows of the vertical blanking interval
++ * above it, as the D-10 / IMX archive rasters carry it: 720x608 for 625-line
++ * video and 720x512 for 525-line video. The rows come from the card's
++ * ancillary buffer (IDeckLinkVideoFrameAncillary::GetBufferForVerticalBlankingLine,
++ * which hands out a whole line in the picture's own pixel format); a line the
++ * card does not give is black.
++ *
++ * 625 lines, bmdModePAL, upper field first (field 1 on the even rows):
++ *   32 rows, lines 7-22 of field 1 and 320-335 of field 2, above the
++ *   picture's first lines 23 and 336. The frame covers lines 7-310 and
++ *   320-623, the D-10 625 raster.
++ * 525 lines, bmdModeNTSC (720x486), lower field first (field 2 on the even
++ * rows): 26 rows, lines 270-282 of field 2 and 8-20 of field 1, above the
++ *   picture's first lines 283 and 21. The frame covers lines 270-525 and
++ *   8-263: 512 rows, the D-10 525 frame size, with the 486-line picture
++ *   kept whole.
++ *
++ * Plain C, no DeckLink types, so it can be tested without a card.
++ */
++
++#ifndef AVDEVICE_DECKLINK_VBI_H
++#define AVDEVICE_DECKLINK_VBI_H
++
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++#define DECKLINK_VBI_MAX_ROWS 32
++
++typedef struct DecklinkVbiLayout {
++    int rows;                          /* VBI rows above the picture, 0: none */
++    int line[DECKLINK_VBI_MAX_ROWS];   /* the line number each row carries */
++} DecklinkVbiLayout;
++
++/* lines: 625 or 525. Returns 0, or -1 for any other line count. */
++static inline int decklink_vbi_layout(DecklinkVbiLayout *l, int lines)
++{
++    int j;
++
++    memset(l, 0, sizeof(*l));
++    if (lines == 625) {
++        l->rows = 32;
++        for (j = 0; j < 16; j++) {
++            l->line[2 * j]     = 7 + j;      /* field 1 */
++            l->line[2 * j + 1] = 320 + j;    /* field 2 */
++        }
++        return 0;
++    }
++    if (lines == 525) {
++        l->rows = 26;
++        for (j = 0; j < 13; j++) {
++            l->line[2 * j]     = 270 + j;    /* field 2 */
++            l->line[2 * j + 1] = 8 + j;      /* field 1 */
++        }
++        return 0;
++    }
++    return -1;
++}
++
++/* One black row: UYVY (8 bit) or v210 (10 bit, 6 pixels in 16 bytes:
++ * Cb Y Cr | Y Cb Y | Cr Y Cb | Y Cr Y, three 10-bit samples per
++ * little-endian 32-bit word). Black is Y 16 / 64 and Cb Cr 128 / 512. */
++static inline void decklink_vbi_black_row(uint8_t *dst, int row_bytes, int v210)
++{
++    int i, k;
++
++    if (!v210) {
++        for (i = 0; i + 3 < row_bytes; i += 4) {
++            dst[i]     = 0x80;
++            dst[i + 1] = 0x10;
++            dst[i + 2] = 0x80;
++            dst[i + 3] = 0x10;
++        }
++        for (; i < row_bytes; i++)
++            dst[i] = 0;
++    } else {
++        /* words 0 and 2: chroma, luma, chroma; words 1 and 3: luma, chroma, luma */
++        const uint32_t c_y_c = 0x200u | (0x040u << 10) | (0x200u << 20);
++        const uint32_t y_c_y = 0x040u | (0x200u << 10) | (0x040u << 20);
++        for (i = 0; i + 15 < row_bytes; i += 16) {
++            for (k = 0; k < 4; k++) {
++                uint32_t v = (k & 1) ? y_c_y : c_y_c;
++                dst[i + 4 * k]     = (uint8_t)(v & 0xff);
++                dst[i + 4 * k + 1] = (uint8_t)((v >> 8) & 0xff);
++                dst[i + 4 * k + 2] = (uint8_t)((v >> 16) & 0xff);
++                dst[i + 4 * k + 3] = (uint8_t)((v >> 24) & 0xff);
++            }
++        }
++        for (; i < row_bytes; i++)
++            dst[i] = 0;
++    }
++}
++
++/* Returns 0 and sets *buf to the line (row_bytes long), or a negative value
++ * when there is no such line. */
++typedef int (*decklink_vbi_get_line_fn)(void *opaque, int line, const uint8_t **buf);
++
++/* Builds a VBI frame in dst (row_bytes * (l->rows + picture_rows) bytes): the
++ * VBI rows (from get_line, black where it gives nothing; get_line may be
++ * NULL), then the picture. Returns the rows that came from get_line, one bit
++ * per row (bit r = row r). */
++static inline uint64_t decklink_vbi_fill(uint8_t *dst, const DecklinkVbiLayout *l,
++                                         int row_bytes, int v210,
++                                         decklink_vbi_get_line_fn get_line, void *opaque,
++                                         const uint8_t *picture, int picture_rows)
++{
++    uint64_t got = 0;
++    int r;
++
++    for (r = 0; r < l->rows; r++) {
++        const uint8_t *src = NULL;
++        uint8_t *row = dst + (size_t)r * row_bytes;
++        if (get_line && get_line(opaque, l->line[r], &src) == 0 && src) {
++            memcpy(row, src, row_bytes);
++            got |= (uint64_t)1 << r;
++        } else {
++            decklink_vbi_black_row(row, row_bytes, v210);
++        }
++    }
++    memcpy(dst + (size_t)l->rows * row_bytes, picture, (size_t)picture_rows * row_bytes);
++    return got;
++}
++
++/* The line numbers of the rows in got (all rows when got is ~0), as ranges
++ * in line order: "7-22, 320-335". Returns the number of lines. */
++static inline int decklink_vbi_describe(char *out, size_t size, const DecklinkVbiLayout *l, uint64_t got)
++{
++    int lines[DECKLINK_VBI_MAX_ROWS];
++    int n = 0, i, j;
++    size_t len = 0;
++
++    if (size)
++        out[0] = 0;
++    for (i = 0; i < l->rows; i++)
++        if (got & ((uint64_t)1 << i))
++            lines[n++] = l->line[i];
++    for (i = 1; i < n; i++) {           /* insertion sort: 32 at most */
++        int v = lines[i];
++        for (j = i - 1; j >= 0 && lines[j] > v; j--)
++            lines[j + 1] = lines[j];
++        lines[j + 1] = v;
++    }
++    for (i = 0; i < n; i = j) {
++        char *p = len < size ? out + len : NULL;   /* cut short, never past the end */
++        size_t room = p ? size - len : 0;
++        int w;
++        for (j = i + 1; j < n && lines[j] == lines[j - 1] + 1; j++)
++            ;
++        if (j - i > 1)
++            w = snprintf(p, room, "%s%d-%d", i ? ", " : "", lines[i], lines[j - 1]);
++        else
++            w = snprintf(p, room, "%s%d", i ? ", " : "", lines[i]);
++        if (w > 0)
++            len += (size_t)w;
++    }
++    if (!n)
++        snprintf(out, size, "none");
++    return n;
++}
++
++#endif /* AVDEVICE_DECKLINK_VBI_H */

@@ -53,7 +53,8 @@ fi
 # FFmpeg 9.0.1 + MediaArea's ffmpeg-ma patch set (pinned commit, as the
 # mediaarea/homebrew-mediaarea formula) + vrecord's patches (0100 Windows
 # DeckLink IID, 0101 dshow close deadlock, 0102 dshow allow_format_change,
-# 0103 builds with Vulkan-Headers 1.4.370: FFmpeg master 8538c65284),
+# 0103 builds with Vulkan-Headers 1.4.370: FFmpeg master 8538c65284, 0104
+# DeckLink vbi_frame: the VBI lines above the SD picture),
 # built with decklink + drawtext (Release/build-ffmpeg-windows.sh flags)
 if [[ ! -x "$B/ffmpeg-install/bin/ffmpeg.exe" ]] ; then
     step "ffmpeg-ma"
@@ -70,6 +71,13 @@ if [[ ! -x "$B/ffmpeg-install/bin/ffmpeg.exe" ]] ; then
     for p in "$ROOT"/Release/vendor/ffmpeg-ma/01[0-9][0-9]-*.patch ; do
         (cd "$B/ffmpeg-9.0.1" && patch -p1 -N -s -i "$p")
     done
+    # vrecord 0104: the VBI frame layout (libavdevice/decklink_vbi.h), as C and C++
+    for compiler in "gcc -std=c99" "g++ -x c++ -std=c++11" ; do
+        $compiler -Wall -Wextra -Werror -I "$B/ffmpeg-9.0.1/libavdevice" \
+            "$ROOT/Release/vendor/ffmpeg-ma/tests/decklink_vbi_test.c" -o "$B/decklink_vbi_test.exe"
+        "$B/decklink_vbi_test.exe" > "$B/decklink_vbi_test.log" || { cat "$B/decklink_vbi_test.log" ; exit 1 ; }
+    done
+    echo "ok  decklink_vbi.h layout test (C and C++)"
     bash "$ROOT/Release/build-ffmpeg-windows.sh" "$B"
 fi
 

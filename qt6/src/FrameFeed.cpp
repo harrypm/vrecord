@@ -173,6 +173,9 @@ void FrameFeed::appendStderr(const QByteArray& data) {
             emit inputSignal(false);
         } else if (line.contains("- Input returned")) {
             emit inputSignal(true);
+        } else if (const qsizetype vbi = line.indexOf("VBI frame: "); vbi >= 0) {
+            emit vbiFrameReport(QString::fromUtf8(line.mid(vbi)));
+            messages.append(line).append('\n');
         } else if (!line.isEmpty()) {
             messages.append(line).append('\n');
         }

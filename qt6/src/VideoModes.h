@@ -140,6 +140,80 @@ inline double displayAspect(const VideoMode& mode, const QString& aspectChoice) 
 
 // preview raster: keep the display aspect, cap the height so the pipe stays
 // light (bgra at 540 lines is ~2 MB a frame) - both values even
+// An SD raster: 525 or 625 lines, with or without the VBI lines above the
+// picture. "VBI pin mode" captures (the D10 / IMX archive rasters, which
+// capture devices that deliver VBI also use) carry 32 rows of vertical
+// blanking above the active picture: 720x608 for PAL (576 + 32) and 720x512
+// for NTSC (480 + 32). vbiRows is 0 for a picture-only raster.
+struct SdRaster {
+    int lines = 0;          // 525, 625, or 0: not an SD raster
+    int activeHeight = 0;   // the picture's rows
+    int vbiRows = 0;        // the VBI rows above them
+    bool isValid() const { return lines > 0; }
+    bool hasVbi() const { return vbiRows > 0; }
+};
+
+constexpr int kVbiRows = 32;
+
+inline SdRaster sdRaster(int width, int height) {
+    if (width != 720 && width != 704) {
+        return {};
+    }
+    switch (height) {
+    case 480: return {525, 480, 0};
+    case 486: return {525, 486, 0};
+    case 512: return {525, 480, kVbiRows};
+    case 576: return {625, 576, 0};
+    case 608: return {625, 576, kVbiRows};
+    default: return {};
+    }
+}
+
+// the picture's own rows: an SD VBI raster's without its VBI, any other as is
+inline int activeHeight(int width, int height) {
+    const SdRaster sd = sdRaster(width, height);
+    return sd.isValid() ? sd.activeHeight : height;
+}
+
+// "720x608" -> true
+inline bool isVbiSize(const QString& size) {
+    const int x = size.indexOf(QLatin1Char('x'));
+    return x > 0 && sdRaster(size.left(x).toInt(), size.mid(x + 1).toInt()).hasVbi();
+}
+
+// ffmpeg crop that takes an SD VBI raster down to its picture and leaves any
+// other frame alone. Expressions on the input size, so it holds when a
+// device switches raster while it runs (the filter graph is configured
+// again for the new size)
+inline QString vbiCropFilter() {
+    return QStringLiteral("crop=iw:'if(eq(ih\\,608)\\,576\\,if(eq(ih\\,512)\\,480\\,ih))':0:'if(eq(ih\\,608)+eq(ih\\,512)\\,%1\\,0)'")
+        .arg(kVbiRows);
+}
+
+// The DeckLink VBI frame (ffmpeg-ma's vbi_frame, vrecord patch 0104): the
+// card's VBI lines above the SD picture. PAL: 32 rows (lines 7-22 and
+// 320-335) above the 576-line picture, 720x608. NTSC: 26 rows (lines 8-20
+// and 270-282) above the whole 486-line picture, 720x512 - the size of a VBI
+// pin mode raster, split differently (that one is 32 rows + 480).
+constexpr int kDeckLinkVbiRowsPal = 32;
+constexpr int kDeckLinkVbiRowsNtsc = 26;
+
+// "pal" (ffmpeg's "pal ") -> 32, "ntsc" -> 26, any other mode -> 0
+inline int deckLinkVbiRows(const QString& formatCode) {
+    const QString code = formatCode.trimmed();
+    return code == QStringLiteral("pal") ? kDeckLinkVbiRowsPal : code == QStringLiteral("ntsc") ? kDeckLinkVbiRowsNtsc : 0;
+}
+
+// ffmpeg crop that takes a DeckLink VBI frame down to its picture and leaves
+// any other frame alone. A DeckLink capture is 608 or 512 lines high only as
+// a VBI frame, so the height says which it is, whatever mode a preview
+// attempt opened in
+inline QString deckLinkVbiCropFilter() {
+    return QStringLiteral("crop=iw:'if(eq(ih\\,608)\\,576\\,if(eq(ih\\,512)\\,486\\,ih))':0:'if(eq(ih\\,608)\\,%1\\,if(eq(ih\\,512)\\,%2\\,0))'")
+        .arg(kDeckLinkVbiRowsPal)
+        .arg(kDeckLinkVbiRowsNtsc);
+}
+
 inline void previewSize(int sourceHeight, double aspect, int* width, int* height) {
     int h = qMin(sourceHeight > 0 ? sourceHeight : 540, 540);
     h -= h % 2;

@@ -862,11 +862,16 @@ _uvc_gvusb2_review(){
         _report -w "Error: gvusb2:audio is the GV-USB2's line input (UVC_AUDIO_DEVICE); its video device is gvusb2:video. The input (Composite / S-Video) is a device control: the UVC tab's Device controls, or VrecordQt6 --cli uvc-controls input=S-Video."
         exit 2
     fi
-    # the standard: from the size or rate chosen, else the source's own
+    # the standard: from the size or rate chosen, else the source's own;
+    # 720x608 / 720x512 ask for the VBI frame (gvusb2-capture --vbi: 32 rows
+    # of VBI lines above the picture)
     GVUSB2_STANDARD=""
+    GVUSB2_VBI=""
     case "${UVC_SIZE_CHOICE}" in
         720x576) GVUSB2_STANDARD="pal" ;;
         720x480) GVUSB2_STANDARD="ntsc" ;;
+        720x608) GVUSB2_STANDARD="pal" ; GVUSB2_VBI="1" ;;
+        720x512) GVUSB2_STANDARD="ntsc" ; GVUSB2_VBI="1" ;;
         *)
             case "${UVC_FPS_CHOICE}" in
                 25)    GVUSB2_STANDARD="pal" ;;
@@ -896,8 +901,10 @@ _uvc_gvusb2_review(){
     fi
     if [[ "${GVUSB2_STANDARD}" = "pal" ]] ; then
         UVC_SIZE_CHOICE="720x576" ; UVC_FPS_CHOICE="25"
+        [[ -n "${GVUSB2_VBI}" ]] && UVC_SIZE_CHOICE="720x608"
     else
         UVC_SIZE_CHOICE="720x480" ; UVC_FPS_CHOICE="29.97"
+        [[ -n "${GVUSB2_VBI}" ]] && UVC_SIZE_CHOICE="720x512"
     fi
     UVC_FORMAT_CHOICE="uyvy422"
     # the stick's frames are two fields, the top one first
@@ -924,6 +931,7 @@ _uvc_grab_input(){
         # gvusb2-capture's stream on stdin: the record command is wrapped in
         # _uvc_gvusb2_feed (_setup_vrecord_process)
         GVUSB2_ARGS=(--mkv --stats-interval 0 --standard "${GVUSB2_STANDARD:-pal}")
+        [[ -n "${GVUSB2_VBI}" ]] && GVUSB2_ARGS+=(--vbi)
         [[ "${UVC_AUDIO_DEVICE}" != "gvusb2:audio" ]] && GVUSB2_ARGS+=(--no-audio)
         GVUSB2_ARGS+=(-o -)
         UVC_OPTS=(-f matroska -thread_queue_size 1024 -i pipe:0)
@@ -1026,20 +1034,31 @@ _uvc_review_options(){
     STANDARD=""
     VIDEO_INPUT="${UVC_VIDEO_DEVICE_NAME:-${UVC_VIDEO_DEVICE}}"
     AUDIO_INPUT="${UVC_AUDIO_DEVICE_NAME:-${UVC_AUDIO_DEVICE:-none (silent track)}}"
+    # VBI pin mode: 720x608 (PAL) / 720x512 (NTSC) is the picture with the
+    # 32 VBI rows above it (teletext, closed captions, VITC, WSS, test
+    # signals). The recording keeps the whole frame; the access MP4 takes the
+    # picture only unless UVC_VBI_ACCESS_CROP is false
+    UVC_VBI_ROWS=0
+    if [[ "${UVC_W}" =~ ^(720|704)$ && "${UVC_H}" =~ ^(512|608)$ ]] ; then
+        UVC_VBI_ROWS=32
+    fi
+    # the picture's own height (a VBI raster is SD: sized as its picture)
+    local UVC_PIC_H="${UVC_H}"
+    [[ -n "${UVC_H}" ]] && UVC_PIC_H=$(( UVC_H - UVC_VBI_ROWS ))
     # FFV1 slices by picture size, as for the card's standards
-    if [[ -z "${UVC_H}" || "${UVC_H}" -le 576 ]] ; then
+    if [[ -z "${UVC_PIC_H}" || "${UVC_PIC_H}" -le 576 ]] ; then
         FFV1_SLICES=24
-    elif [[ "${UVC_H}" -le 720 ]] ; then
+    elif [[ "${UVC_PIC_H}" -le 720 ]] ; then
         FFV1_SLICES=64
-    elif [[ "${UVC_H}" -le 1080 ]] ; then
+    elif [[ "${UVC_PIC_H}" -le 1080 ]] ; then
         FFV1_SLICES=128
     else
         FFV1_SLICES=512
     fi
     # colour: SD 525 / 625 lines, otherwise HD
-    if [[ "${UVC_H}" = "480" || "${UVC_H}" = "486" ]] ; then
+    if [[ "${UVC_H}" = "480" || "${UVC_H}" = "486" || ( "${UVC_H}" = "512" && "${UVC_VBI_ROWS}" = 32 ) ]] ; then
         SET_COLOR_PRIMARIES="smpte170m" ; SET_COLOR_TRC="bt709" ; SET_COLORSPACE="smpte170m"
-    elif [[ "${UVC_H}" = "576" ]] ; then
+    elif [[ "${UVC_H}" = "576" || ( "${UVC_H}" = "608" && "${UVC_VBI_ROWS}" = 32 ) ]] ; then
         SET_COLOR_PRIMARIES="bt470bg" ; SET_COLOR_TRC="bt709" ; SET_COLORSPACE="bt470bg"
     else
         SET_COLOR_PRIMARIES="bt709" ; SET_COLOR_TRC="bt709" ; SET_COLORSPACE="bt709"
@@ -1070,6 +1089,28 @@ _uvc_review_options(){
             RECORDINGFILTER+=",setdar=4/3"
             RECORDINGFILTER_MP4+=",setdar=4/3"
         fi
+    elif [[ "${UVC_VBI_ROWS}" = 32 ]] ; then
+        # a VBI raster: the display aspect is the picture's, so the pixel
+        # aspect is flagged (the SAR choices of the card's NTSC / PAL); a
+        # display aspect on the whole frame would squeeze the picture
+        _review_option -n -d "4/3" "ASPECT_RATIO_CHOICE" "${ASPECT_RATIO_OPTIONS[@]}"
+        _review_option -n -d "10/11" "NTSC_43_SAR_CHOICE"  "${NTSC_43_SAR_OPTIONS[@]}"
+        _review_option -n -d "40/33" "NTSC_169_SAR_CHOICE" "${NTSC_169_SAR_OPTIONS[@]}"
+        _review_option -n -d "12/11" "PAL_43_SAR_CHOICE"   "${PAL_43_SAR_OPTIONS[@]}"
+        _review_option -n -d "16/11" "PAL_169_SAR_CHOICE"  "${PAL_169_SAR_OPTIONS[@]}"
+        local UVC_SAR UVC_PICTURE_H
+        if [[ "${UVC_H}" = "608" ]] ; then
+            UVC_PICTURE_H=576
+            [[ "${ASPECT_RATIO_CHOICE}" == "16/9"* ]] && UVC_SAR="${PAL_169_SAR_CHOICE}" || UVC_SAR="${PAL_43_SAR_CHOICE}"
+        else
+            UVC_PICTURE_H=480
+            [[ "${ASPECT_RATIO_CHOICE}" == "16/9"* ]] && UVC_SAR="${NTSC_169_SAR_CHOICE}" || UVC_SAR="${NTSC_43_SAR_CHOICE}"
+        fi
+        RECORDINGFILTER+=",setsar=${UVC_SAR}"
+        if [[ "${UVC_VBI_ACCESS_CROP:-true}" != "false" ]] ; then
+            RECORDINGFILTER_MP4+=",crop=w=${UVC_W}:h=${UVC_PICTURE_H}:x=0:y=${UVC_VBI_ROWS}"
+        fi
+        RECORDINGFILTER_MP4+=",setsar=${UVC_SAR}"
     else
         RECORDINGFILTER_MP4+=",setsar=1"
     fi
@@ -1079,7 +1120,7 @@ _uvc_review_options(){
     case "${UVC_FPS_CHOICE}" in
         50|59.94|60) UVC_FAST="Y" ;;
     esac
-    if [[ -n "${UVC_H}" && "${UVC_H}" -le 576 ]] ; then
+    if [[ -n "${UVC_PIC_H}" && "${UVC_PIC_H}" -le 576 ]] ; then
         ACCESS_MP4_LEVEL="3.1" ; ACCESS_MP4_BITRATE="3500k"
     elif [[ -n "${UVC_H}" && "${UVC_H}" -le 720 ]] ; then
         ACCESS_MP4_LEVEL="3.2"
@@ -1268,6 +1309,19 @@ _setup_vrecord_input(){
         GRAB_INPUT+=(-channels "${DECKLINK_CAPTURE_CHANNELS}")
         GRAB_INPUT+=(-audio_depth 32)
         GRAB_INPUT+=(-raw_format "${PIXEL_FORMAT}")
+        # the VBI frame (DECKLINK_VBI_FRAME): every VBI line the card gives
+        # above the NTSC / PAL picture, from ffmpeg-ma's vbi_frame (vrecord
+        # patch 0104). An ffmpeg-ma without it would refuse the command: say
+        # why instead (the whole help read first, no early-exiting grep)
+        if [[ "${DECKLINK_VBI_ROWS:-0}" -gt 0 ]] ; then
+            local DECKLINK_HELP
+            DECKLINK_HELP="$("${FFMPEG_BIN}" -hide_banner -h demuxer=decklink 2>&1 < /dev/null)"
+            if [[ "${DECKLINK_HELP}" != *"-vbi_frame "* ]] ; then
+                _report -w -t "Recording every VBI line above the picture (DECKLINK_VBI_FRAME) needs an ffmpeg-ma whose decklink input has the vbi_frame option (vrecord's ffmpeg-ma patch 0104); ${FFMPEG_BIN} has none. Turn the option off on the Decklink tab, or use the ffmpeg-ma that comes with Vrecord."
+                exit 1
+            fi
+            GRAB_INPUT+=(-vbi_frame 1)
+        fi
         GRAB_INPUT+=(-i "${DECKLINK_INPUT_CHOICE}")
     elif [[ "${DEVICE_INPUT_CHOICE}" = 1 ]] ; then
         if [[ "${DVRESCUE_INPUT_CHOICE}" = 'FFmpeg iec61883 Default' ]] ; then
@@ -3402,6 +3456,14 @@ _set_some_params(){
 }
 
 # decipher vrecord options as specified by user
+# the DeckLink VBI frame (DECKLINK_VBI_FRAME, ffmpeg-ma's vbi_frame, vrecord
+# patch 0104): an NTSC or PAL capture from the card carries every VBI line
+# the card gives above the picture. Only a capture from the card: not the
+# test signal, not a file input
+_decklink_vbi_frame(){
+    [[ "${DECKLINK_VBI_FRAME}" = "true" && "${DEVICE_INPUT_CHOICE}" = "0" && -z "${ALT_INPUT}" && "${SIGNAL_INPUT}" != "true" ]]
+}
+
 _lookup_choice(){
     case "${2}" in
         "quit"|"Quit"|"QUIT"|"q"|"Q") _report -dt "Bye." ; exit ;;
@@ -3627,13 +3689,25 @@ _lookup_choice(){
             SIG_GEN_SIZE="720x486"
             FFV1_SLICES=24
             SIG_INTERLACEMENT="bff"
-            if [[ "${VIDEO_CODEC_CHOICE}" = "h264" ]] ; then
-                RECORDINGFILTER+=",crop=w=720:h=480:x=0:y=4"
-                _add_mediaconch_rule_set "${STANDARD_NTSC_ACCESS_TEST}"
+            if _decklink_vbi_frame ; then
+                # the VBI frame: 26 VBI rows (lines 8-20, 270-282) above the
+                # whole 486-line picture, 720x512, kept in the recording
+                # whatever the codec; the access MP4 takes the picture's 480
+                # lines unless DECKLINK_VBI_ACCESS_CROP is false
+                DECKLINK_VBI_ROWS=26
+                _add_mediaconch_rule_set "${STANDARD_NTSC_TEST//486/512}"
+                if [[ "${DECKLINK_VBI_ACCESS_CROP:-true}" != "false" ]] ; then
+                    RECORDINGFILTER_MP4+=",crop=w=720:h=480:x=0:y=30"
+                fi
             else
-                _add_mediaconch_rule_set "${STANDARD_NTSC_TEST}"
+                if [[ "${VIDEO_CODEC_CHOICE}" = "h264" ]] ; then
+                    RECORDINGFILTER+=",crop=w=720:h=480:x=0:y=4"
+                    _add_mediaconch_rule_set "${STANDARD_NTSC_ACCESS_TEST}"
+                else
+                    _add_mediaconch_rule_set "${STANDARD_NTSC_TEST}"
+                fi
+                RECORDINGFILTER_MP4+=",crop=w=720:h=480:x=0:y=4"
             fi
-            RECORDINGFILTER_MP4+=",crop=w=720:h=480:x=0:y=4"
             SET_COLOR_PRIMARIES="smpte170m"
             SET_COLOR_TRC="bt709"
             SET_COLORSPACE="smpte170m" ;;
@@ -3643,7 +3717,18 @@ _lookup_choice(){
             SIG_GEN_SIZE="720x576"
             FFV1_SLICES=24
             SIG_INTERLACEMENT="tff"
-            _add_mediaconch_rule_set "${STANDARD_PAL_TEST}"
+            if _decklink_vbi_frame ; then
+                # the VBI frame: 32 VBI rows (lines 7-22, 320-335) above the
+                # 576-line picture, 720x608; the access MP4 takes the picture
+                # unless DECKLINK_VBI_ACCESS_CROP is false
+                DECKLINK_VBI_ROWS=32
+                _add_mediaconch_rule_set "${STANDARD_PAL_TEST//576/608}"
+                if [[ "${DECKLINK_VBI_ACCESS_CROP:-true}" != "false" ]] ; then
+                    RECORDINGFILTER_MP4+=",crop=w=720:h=576:x=0:y=32"
+                fi
+            else
+                _add_mediaconch_rule_set "${STANDARD_PAL_TEST}"
+            fi
             SET_COLOR_PRIMARIES="bt470bg"
             SET_COLOR_TRC="bt709"
             SET_COLORSPACE="bt470bg" ;;
@@ -4511,6 +4596,7 @@ _review_option(){
 }
 
 _review_all_options(){
+    DECKLINK_VBI_ROWS=0   # set by the NTSC / PAL lookup when the VBI frame applies
     if [[ "${INVERT_PHASE_2}" = 'true' ]] ; then
         PHASE_VALUE_2="-1*"
     fi
@@ -4833,10 +4919,24 @@ MC_MP4_START
         echo "${CONTAINER_GENERAL_TEST}" >> "${MP4_POLICY_TMP}"
         echo "${CONTAINER_MP4_TEST}" >> "${MP4_POLICY_TMP}"
         echo "${CODEC_H264_TEST}" >> "${MP4_POLICY_TMP}"
+        # the DeckLink VBI frame kept in the access MP4 too
+        # (DECKLINK_VBI_ACCESS_CROP false): 720x512 / 720x608
+        local MP4_VBI_KEPT=""
+        if [[ "${DECKLINK_VBI_ROWS:-0}" -gt 0 && "${DECKLINK_VBI_ACCESS_CROP:-true}" = "false" ]] ; then
+            MP4_VBI_KEPT="Y"
+        fi
         if [[ "${STANDARD}" = "ntsc" ]] ; then
-            echo "${STANDARD_NTSC_ACCESS_DEINTERLACED_TEST}" >> "${MP4_POLICY_TMP}"
+            if [[ -n "${MP4_VBI_KEPT}" ]] ; then
+                echo "${STANDARD_NTSC_ACCESS_DEINTERLACED_TEST//480/512}" >> "${MP4_POLICY_TMP}"
+            else
+                echo "${STANDARD_NTSC_ACCESS_DEINTERLACED_TEST}" >> "${MP4_POLICY_TMP}"
+            fi
         elif [[ "${STANDARD}" = "pal" ]] ; then
-            echo "${STANDARD_PAL_ACCESS_DEINTERLACED_TEST}" >> "${MP4_POLICY_TMP}"
+            if [[ -n "${MP4_VBI_KEPT}" ]] ; then
+                echo "${STANDARD_PAL_ACCESS_DEINTERLACED_TEST//576/608}" >> "${MP4_POLICY_TMP}"
+            else
+                echo "${STANDARD_PAL_ACCESS_DEINTERLACED_TEST}" >> "${MP4_POLICY_TMP}"
+            fi
         fi
         echo "${AUDIO_CODEC_AAC_TEST}" >> "${MP4_POLICY_TMP}"
         cat <<MC_MP4_END >> "${MP4_POLICY_TMP}"
@@ -5479,6 +5579,31 @@ if [[ "${DEVICE_INPUT_CHOICE}" = 0 ]] ; then
         _writeingestlog "video_card_driver_version" "${VIDEO_CARD_DRIVER_VERSION}"
     fi
     _writeingestlog "video_card_name" "${DECKLINK_INPUT_CHOICE}"
+    # VBI lines carried into the picture: the Qt6 frontend sets the
+    # card's VBI line mapping and holds it for the session, and passes on
+    # what the card read back (VRECORD_DECKLINK_VBI_LINES "21 0 0")
+    _vbi_asked=""
+    for _vbi_n in 1 2 3 ; do
+        _vbi_v="DECKLINK_VBI_LINE_${_vbi_n}"
+        [[ "${!_vbi_v:-Off}" =~ ^[0-9]+$ ]] && _vbi_asked+="${!_vbi_v} "
+    done
+    if [[ -n "${VRECORD_DECKLINK_VBI_LINES}" ]] ; then
+        _writeingestlog "vbi_lines" "VBI lines carried into the picture (card readback, 0 = off): ${VRECORD_DECKLINK_VBI_LINES}"
+    elif [[ -n "${_vbi_asked}" ]] ; then
+        _writeingestlog "vbi_lines" "asked for ${_vbi_asked% } but not set on the card (only the Qt6 frontend sets them, on cards that take them)"
+    fi
+    unset _vbi_asked _vbi_n _vbi_v
+    # every VBI line the card gives, above the picture (DECKLINK_VBI_FRAME);
+    # which lines it gave is written when the capture ends
+    _vbi_access="$([[ "${DECKLINK_VBI_ACCESS_CROP:-true}" != "false" ]] && echo "picture only" || echo "VBI rows kept")"
+    if [[ "${DECKLINK_VBI_ROWS:-0}" = 32 ]] ; then
+        _writeingestlog "vbi_frame" "32 VBI rows (lines 7-22, 320-335) above the 576-line picture, 720x608; access MP4: ${_vbi_access}"
+    elif [[ "${DECKLINK_VBI_ROWS:-0}" = 26 ]] ; then
+        _writeingestlog "vbi_frame" "26 VBI rows (lines 8-20, 270-282) above the 486-line picture, 720x512; access MP4: ${_vbi_access}"
+    elif [[ "${DECKLINK_VBI_FRAME}" = "true" ]] ; then
+        _writeingestlog "vbi_frame" "not used: it applies to NTSC and PAL captures from the card (${STANDARD_CHOICE}$([[ "${SIGNAL_INPUT}" = "true" ]] && echo ", test signal"))"
+    fi
+    unset _vbi_access
 elif [[ "${DEVICE_INPUT_CHOICE}" = 4 ]] ; then
     _writeingestlog "video_card_name" "${AJA_DEVICE_NAME:-${AJA_DEVICE_CHOICE}}"
     _writeingestlog "video_card_input" "${AJA_VIDEO_INPUT_CHOICE}"
@@ -5491,6 +5616,9 @@ elif [[ "${DEVICE_INPUT_CHOICE}" = 3 ]] ; then
     _writeingestlog "audio_capture_device" "${UVC_AUDIO_DEVICE_NAME:-${UVC_AUDIO_DEVICE:-none (silent track)}}"
     _writeingestlog "capture_api" "$(case "${OS_TYPE}" in windows) echo DirectShow ;; macOS) echo AVFoundation ;; *) echo V4L2 ;; esac)"
     _writeingestlog "capture_mode" "${UVC_FORMAT_CHOICE:-Auto} ${UVC_SIZE_CHOICE:-Auto} @ ${UVC_FPS_CHOICE:-Auto} fps, ${UVC_SCAN_CHOICE:-Progressive}, ${UVC_RECORD_CHOICE:-Encode}"
+    if [[ "${UVC_VBI_ROWS:-0}" -gt 0 ]] ; then
+        _writeingestlog "vbi_lines" "${UVC_VBI_ROWS} VBI rows above the picture (VBI pin mode); access MP4: $([[ "${UVC_VBI_ACCESS_CROP:-true}" != "false" ]] && echo "picture only" || echo "VBI rows kept")"
+    fi
 fi
 
 echo -e "${LOG_OF_OPTIONS}" >> "${INGESTLOG}"
@@ -5551,6 +5679,19 @@ fi
 
 _mv_tmp_file "${VRECORD_INPUT_TMP}" "${FULL_CAPTURE_LOG}"
 _writeingestlog "datetime_end" "$(_get_iso8601)"
+# the DeckLink VBI frame: which VBI lines the card gave, as ffmpeg-ma said
+# (on the first frame with a signal and whenever that changed)
+if [[ "${DECKLINK_VBI_ROWS:-0}" -gt 0 && -f "${FULL_CAPTURE_LOG}" ]] ; then
+    _vbi_report="$(grep -o 'VBI frame: .*' "${FULL_CAPTURE_LOG}")"
+    if [[ -n "${_vbi_report}" ]] ; then
+        while IFS= read -r _vbi_line ; do
+            _writeingestlog "vbi_frame_card" "${_vbi_line#VBI frame: }"
+        done <<< "${_vbi_report}"
+    else
+        _writeingestlog "vbi_frame_card" "no report: no frame with a signal reached the capture"
+    fi
+    unset _vbi_report _vbi_line
+fi
 # a DeckLink card flags the frames that carry no source; ffmpeg says so once
 # when the signal goes and once when it returns. A recording without a signal
 # is a file of black frames: say so instead of leaving it to be found later.

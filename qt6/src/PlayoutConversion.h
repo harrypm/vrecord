@@ -57,8 +57,9 @@ struct Source {
     QString fieldOrder;   // "tff", "bff" or empty (progressive)
 };
 
+// an SD raster, the VBI rasters (720x608 / 720x512) included
 inline bool isSdRaster(int width, int height) {
-    return (width == 720 || width == 704) && (height == 480 || height == 486 || height == 576);
+    return VideoModes::sdRaster(width, height).isValid();
 }
 
 inline bool sameRate(int aNum, int aDen, int bNum, int bDen) {
@@ -72,10 +73,19 @@ inline int even(double value) {
 
 // targetAspect: the output's display aspect (VideoModes::displayAspect)
 // steps: what was done, for the status line ("deinterlace", "fit 1440x1080", ...)
-inline QString buildFilter(const Source& src, const VideoMode& target, double targetAspect,
+inline QString buildFilter(const Source& input, const VideoMode& target, double targetAspect,
                            Scaling scaling, RateMethod rateMethod, QStringList* steps = nullptr) {
     QStringList chain;
     QStringList done;
+    // 0. a VBI recording (720x608 / 720x512) plays its picture: the VBI rows
+    //    above it are not sent to the card (32 rows: the field order holds)
+    Source src = input;
+    const VideoModes::SdRaster sd = VideoModes::sdRaster(src.width, src.height);
+    if (sd.hasVbi()) {
+        chain << QStringLiteral("crop=%1:%2:0:%3").arg(src.width).arg(sd.activeHeight).arg(sd.vbiRows);
+        done << QStringLiteral("VBI rows off");
+        src.height = sd.activeHeight;
+    }
     const bool srcInterlaced = !src.fieldOrder.isEmpty();
     const bool dstInterlaced = !target.fieldOrder.isEmpty();
     const bool haveRate = src.rateNum > 0 && src.rateDen > 0;

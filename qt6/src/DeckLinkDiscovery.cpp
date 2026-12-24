@@ -104,6 +104,12 @@ QVector<DeckLinkDeviceInfo> DeckLinkDiscovery::enumerateDevices(QString* errorMe
             }
             attributes->Release();
         }
+        IDeckLinkConfiguration* configuration = nullptr;
+        if (deckLink->QueryInterface(IID_IDeckLinkConfiguration, reinterpret_cast<void**>(&configuration)) == S_OK && configuration) {
+            DLInt line = 0;
+            info.supportsVbiLineMapping = configuration->GetInt(bmdDeckLinkConfigVANCSourceLine1Mapping, &line) == S_OK;
+            configuration->Release();
+        }
 
         info.displayName = info.ffmpegName == info.modelName
             ? QStringLiteral("%1 [%2]").arg(info.ffmpegName, QString::number(index))
@@ -456,4 +462,89 @@ QString DeckLinkDiscovery::driverVersion() {
     const QString version = takeString([&](DLString* text) { return info->GetString(BMDDeckLinkAPIVersion, text); });
     info->Release();
     return version;
+}
+
+// ---------------------------------------------------------------- VBI lines
+
+struct DeckLinkVbiLineHold::Com {
+    ComScope scope;
+};
+
+namespace {
+constexpr BMDDeckLinkConfigurationID kVbiLineIds[3] = {bmdDeckLinkConfigVANCSourceLine1Mapping, bmdDeckLinkConfigVANCSourceLine2Mapping,
+                                                       bmdDeckLinkConfigVANCSourceLine3Mapping};
+}
+
+DeckLinkVbiLineHold::~DeckLinkVbiLineHold() {
+    if (m_configuration) {
+        // as the card had them (releasing reverts them as well: said, not trusted)
+        for (int i = 0; i < 3; ++i) {
+            m_configuration->SetInt(kVbiLineIds[i], m_previous[size_t(i)]);
+        }
+        m_configuration->Release();
+    }
+}
+
+std::unique_ptr<DeckLinkVbiLineHold> DeckLinkDiscovery::holdVbiLines(const QString& deviceName, const std::array<int, 3>& lines,
+                                                                     QString* errorMessage) {
+    for (int line : lines) {
+        if (line < 0 || line > 30) {
+            if (errorMessage) {
+                *errorMessage = QStringLiteral("VBI line %1 is out of range: the card takes lines 1 to 30 (0 = off).").arg(line);
+            }
+            return {};
+        }
+    }
+    std::unique_ptr<DeckLinkVbiLineHold> hold(new DeckLinkVbiLineHold);
+    hold->m_com.reset(new DeckLinkVbiLineHold::Com);
+    if (!hold->m_com->scope.ok()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Failed to initialize COM for DeckLink access.");
+        }
+        return {};
+    }
+    const bool ok = withDevice(deviceName, [&](IDeckLink* deckLink) {
+        IDeckLinkConfiguration* configuration = nullptr;
+        if (deckLink->QueryInterface(IID_IDeckLinkConfiguration, reinterpret_cast<void**>(&configuration)) != S_OK || !configuration) {
+            if (errorMessage) {
+                *errorMessage = QStringLiteral("Device %1 does not expose the DeckLink configuration interface.").arg(deviceName);
+            }
+            return false;
+        }
+        auto release = qScopeGuard([configuration] { configuration->Release(); });
+        for (int i = 0; i < 3; ++i) {
+            DLInt previous = 0;
+            if (configuration->GetInt(kVbiLineIds[i], &previous) != S_OK) {
+                if (errorMessage) {
+                    *errorMessage = QStringLiteral("%1 does not carry VBI lines into the picture (it does not take the SDK's VANC source line mapping).")
+                                        .arg(deviceName);
+                }
+                return false;
+            }
+            hold->m_previous[size_t(i)] = int(previous);
+        }
+        for (int i = 0; i < 3; ++i) {
+            const HRESULT hr = configuration->SetInt(kVbiLineIds[i], lines[size_t(i)]);
+            DLInt readback = -1;
+            if (FAILED(hr) || configuration->GetInt(kVbiLineIds[i], &readback) != S_OK) {
+                for (int j = 0; j < i; ++j) {
+                    configuration->SetInt(kVbiLineIds[j], hold->m_previous[size_t(j)]);
+                }
+                if (errorMessage) {
+                    *errorMessage = QStringLiteral("%1 refused VBI line %2 for mapping %3 (0x%4).")
+                                        .arg(deviceName).arg(lines[size_t(i)]).arg(i + 1).arg(QString::number(static_cast<uint>(hr), 16));
+                }
+                return false;
+            }
+            hold->m_lines[size_t(i)] = int(readback);
+        }
+        release.dismiss();   // held: the hold releases it
+        hold->m_configuration = configuration;
+        return true;
+    }, errorMessage);
+    if (!ok) {
+        return {};
+    }
+    hold->m_device = deviceName;
+    return hold;
 }

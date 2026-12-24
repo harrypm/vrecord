@@ -159,6 +159,13 @@ if [[ ! -x "$OUT/bin/ffmpeg-ma" ]] || [[ ! -x "$OUT/bin/mpv" && ! -f "$FFLIBS/li
     for p in "$ROOT"/Release/vendor/ffmpeg-ma/01[0-9][0-9]-*.patch ; do
         (cd "$WORK/ffmpeg-9.0.1" && patch -p1 -N -s -i "$p")
     done
+    # vrecord 0104: the VBI frame layout (libavdevice/decklink_vbi.h), as C and C++
+    for compiler in "cc -std=c99" "c++ -x c++ -std=c++11" ; do
+        $compiler -Wall -Wextra -Werror -I "$WORK/ffmpeg-9.0.1/libavdevice" \
+            "$ROOT/Release/vendor/ffmpeg-ma/tests/decklink_vbi_test.c" -o "$WORK/decklink_vbi_test"
+        "$WORK/decklink_vbi_test" > "$WORK/decklink_vbi_test.log" || { cat "$WORK/decklink_vbi_test.log" ; exit 1 ; }
+    done
+    echo "ok  decklink_vbi.h layout test (C and C++)"
 
     step "configure"
     export PKG_CONFIG_PATH="$WORK/deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -494,6 +501,16 @@ HWACCELS="$("$OUT/bin/ffmpeg-ma" -hide_banner -hwaccels 2>&1)"
 for need in decklink v4l2 alsa pulse ; do
     [[ "$DEVICES" =~ [[:space:],]${need}[[:space:]] ]] && echo "ok  device $need" || fail "no $need device"
 done
+# vrecord 0104, the DeckLink input's vbi_frame option: ffmpeg-ma against a
+# stand-in libDeckLinkAPI.so, every row of the frames checked
+rm -rf "$WORK/decklink-vbi-e2e"
+if bash "$ROOT/Release/vendor/ffmpeg-ma/tests/decklink_vbi_e2e.sh" "$OUT/bin/ffmpeg-ma" "$SDK" "$WORK/decklink-vbi-e2e" \
+        > "$WORK/decklink-vbi-e2e.log" 2>&1 ; then
+    echo "ok  decklink vbi_frame ($(tail -1 "$WORK/decklink-vbi-e2e.log" | sed 's/ (work: .*//'))"
+else
+    grep -e '^FAIL' "$WORK/decklink-vbi-e2e.log" | head -5 || true
+    fail "decklink vbi_frame end-to-end test (log: $WORK/decklink-vbi-e2e.log)"
+fi
 [[ "$FILTERS" == *" drawtext "* ]] && echo "ok  drawtext" || fail "no drawtext"
 # every encoder vrecord records with (VrecordOptions: video / audio codecs,
 # the MP4 access copy, the QCTools thumbnails)
@@ -534,7 +551,7 @@ else
 fi
 {
     echo "vrecord Linux tools, $(uname -m), built $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(. /etc/os-release && echo "$PRETTY_NAME") (glibc $(ldd --version | head -1 | awk '{print $NF}'))"
-    echo "FFmpeg 9.0.1 + ffmpeg-ma-patch $(cat "$ROOT/Release/vendor/ffmpeg-ma/PATCH_COMMIT") + vrecord 0100-0103; DeckLink headers ${DLSDK_COMMIT}"
+    echo "FFmpeg 9.0.1 + ffmpeg-ma-patch $(cat "$ROOT/Release/vendor/ffmpeg-ma/PATCH_COMMIT") + vrecord 0100-0104; DeckLink headers ${DLSDK_COMMIT}"
     echo "gtkdialog 0.8.5e; cowsay 3.8.4; timecodexml 0.2; deckcontrol 0.6; dvrescue 24.07"
     echo "MediaInfo 26.05; MediaConch 25.04; xmlstarlet 1.6.1; gnuplot 6.0.3; mpv 0.42.0 + libplacebo 7.387.0; MKVToolNix 103.0"
     echo "libajantv2 ${AJA_TAG} (aja/, for vrecord-aja)"

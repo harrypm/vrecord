@@ -546,7 +546,9 @@ inline Device gvusb2AudioDevice() {
     return {QStringLiteral("GV-USB2 Audio"), kGvusb2Audio};
 }
 
-// what the stick sends: PAL and NTSC, each at its one rate
+// what the stick sends: PAL and NTSC, each at its one rate, as the picture
+// and as the VBI frame (gvusb2-capture --vbi: the picture with 32 rows of
+// VBI lines on top, 720x608 / 720x512, the D-10 rasters)
 inline QList<Mode> gvusb2Modes() {
     Mode pal;
     pal.format = QStringLiteral("uyvy422");
@@ -556,14 +558,23 @@ inline QList<Mode> gvusb2Modes() {
     Mode ntsc = pal;
     ntsc.height = 480;
     ntsc.minFps = ntsc.maxFps = 30000.0 / 1001;
-    return {pal, ntsc};
+    Mode palVbi = pal;
+    palVbi.height = 608;
+    Mode ntscVbi = ntsc;
+    ntscVbi.height = 512;
+    return {pal, ntsc, palVbi, ntscVbi};
+}
+
+// the VBI frame asked for (720x608 / 720x512: gvusb2-capture --vbi)
+inline bool gvusb2Vbi(const QString& size) {
+    return size == QStringLiteral("720x608") || size == QStringLiteral("720x512");
 }
 
 // the standard the size or rate asks for: "pal", "ntsc", or empty (Auto:
 // gvusb2-capture detects the source's)
 inline QString gvusb2Standard(const QString& size, const QString& rate) {
-    if (size == QStringLiteral("720x576")) return QStringLiteral("pal");
-    if (size == QStringLiteral("720x480")) return QStringLiteral("ntsc");
+    if (size == QStringLiteral("720x576") || size == QStringLiteral("720x608")) return QStringLiteral("pal");
+    if (size == QStringLiteral("720x480") || size == QStringLiteral("720x512")) return QStringLiteral("ntsc");
     if (rate == QStringLiteral("25")) return QStringLiteral("pal");
     if (rate == QStringLiteral("29.97")) return QStringLiteral("ntsc");
     return QString();
@@ -578,6 +589,9 @@ inline QStringList gvusb2CaptureArguments(const QString& audioDevice, const QStr
     const QString standard = gvusb2Standard(size, rate);
     if (!standard.isEmpty()) {
         args << QStringLiteral("--standard") << standard;
+    }
+    if (gvusb2Vbi(size)) {
+        args << QStringLiteral("--vbi");
     }
     if (audioDevice != kGvusb2Audio) {
         args << QStringLiteral("--no-audio");

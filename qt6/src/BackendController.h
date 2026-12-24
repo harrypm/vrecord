@@ -1,5 +1,10 @@
 #pragma once
 
+#include <array>
+#include <memory>
+
+#include "DeckLinkDiscovery.h"
+
 #include "AjaCards.h"
 #include "FrameFeed.h"
 #include "UvcCapture.h"
@@ -152,8 +157,18 @@ public:
     // while it runs (the GV-USB2 switching PAL/NTSC): it runs on through the
     // change, nothing restarts it (ffmpeg-ma's dshow allow_format_change)
     bool isPreviewFollowingFormat() const { return isVideoPreviewActive() && m_previewUvc && m_previewFollowsFormat; }
-    // the bundled ffmpeg's dshow input has this option (asked once per ffmpeg)
+    // the bundled ffmpeg's input (demuxer) has this option (asked once per
+    // ffmpeg and input); the dshow input's, for short
+    bool ffmpegHasDemuxerOption(const QString& demuxer, const QString& option) const;
     bool ffmpegHasDshowOption(const QString& option) const;
+    // the DeckLink VBI frame's rows above the picture for a capture in this
+    // mode: 32 (PAL) or 26 (NTSC) with DECKLINK_VBI_FRAME on and an ffmpeg-ma
+    // that has vbi_frame (vrecord patch 0104); 0 for any other mode or with
+    // it off
+    int deckLinkVbiRows(const VrecordConfig& config, const QString& formatCode) const;
+    // what the DeckLink preview's capture last said about the VBI lines the
+    // card gives ("VBI frame: the card gives ..."), when it was this card
+    QString lastVbiFrameReport(const QString& device) const { return device == m_vbiFrameReportDevice ? m_vbiFrameReport : QString(); }
     // the scopes' feed (the window's ScopeFeed, tcp://127.0.0.1:<port>):
     // the live preview also sends the input's own picture there, unscaled
     // 4:2:2 10-bit, every 2nd frame. Empty: no feed. Takes effect at the
@@ -196,6 +211,8 @@ signals:
     // GUI test signal start finished (it runs off timers, not on a blocked
     // UI thread): ok, or the reason it failed
     void testSignalResult(bool ok, const QString& message);
+    // the VBI lines carried into the DeckLink picture: set, refused, released
+    void vbiLinesStatus(const QString& message);
 
 private:
     struct MediaInfo {
@@ -277,11 +294,23 @@ private:
     // the scopes' feed output for a source of this raster (announced with
     // scopeFeedStarted); empty when there is no feed
     // bits: the capture's own depth (8: UVC 4:2:2, 10: the DeckLink card's)
-    QStringList scopeFeedArguments(int sourceWidth, int sourceHeight, int bits);
+    // vbiCrop: the filter that takes the source's VBI frame down to its
+    // picture (empty: VideoModes::vbiCropFilter, the VBI pin mode rasters')
+    QStringList scopeFeedArguments(int sourceWidth, int sourceHeight, int bits, const QString& vbiCrop = {});
     quint64 m_previewGeneration = 0;  // previewGeneration()
     // WSS rows: the preview pipe carries the input's first 2 lines at full
     // width under the picture (PAL only); stripped before display
     int m_previewWssRows = 0;
+    // VBI lines of a DeckLink input into the picture (DECKLINK_VBI_LINE_1-3):
+    // held while a DeckLink preview or session uses the card
+    std::unique_ptr<DeckLinkVbiLineHold> m_vbiHold;
+    std::array<int, 3> m_vbiRequested{{0, 0, 0}};
+    void holdVbiLines(const VrecordConfig& config);
+    // the DeckLink VBI frame: the card's last report of the VBI lines it
+    // gives (lastVbiFrameReport), and on which card
+    QString m_vbiFrameReport;
+    QString m_vbiFrameReportDevice;
+    void releaseVbiLinesIfIdle();
     int m_previewPictureHeight = 0;
     int m_wssFrameCounter = 0;
     QString m_wssCandidate;

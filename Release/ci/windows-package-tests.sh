@@ -49,6 +49,10 @@ done
 DEVICES="$(isolated "$PKG/bin/ffmpeg-ma.exe" -hide_banner -devices 2>&1)"
 FILTERS="$(isolated "$PKG/bin/ffplay-ma.exe" -hide_banner -filters 2>&1)"
 [[ "$DEVICES" == *" decklink "* ]] && pass "ffmpeg-ma has decklink in/out" || fail "ffmpeg-ma has decklink in/out"
+# vrecord patch 0104 (tested end to end by the Linux build, against a
+# stand-in DeckLink library)
+DLOPTS="$(isolated "$PKG/bin/ffmpeg-ma.exe" -hide_banner -h demuxer=decklink 2>&1)"
+[[ "$DLOPTS" == *"-vbi_frame "* ]] && pass "ffmpeg-ma's decklink input has vbi_frame" || fail "ffmpeg-ma's decklink input has vbi_frame"
 [[ "$FILTERS" == *" drawtext "* ]] && pass "ffplay-ma has drawtext" || fail "ffplay-ma has drawtext"
 # Opus recording (vrecord falls back to the experimental native encoder, but
 # the package is built with libopus)

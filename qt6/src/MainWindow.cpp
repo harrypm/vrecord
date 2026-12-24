@@ -376,6 +376,10 @@ MainWindow::MainWindow(const QString& packageRoot, QWidget* parent)
             statusBar()->showMessage(QStringLiteral("No input signal on %1").arg(where), 8000);
         }
     });
+    connect(&m_backend, &BackendController::vbiLinesStatus, this, [this](const QString& message) {
+        appendActivity(message);
+        updateDeckVbiState();   // the VBI frame's note shows the card's last report
+    });
     connect(&m_backend, &BackendController::inputStatus, this, [this](const QString& message) {
         if (!message.startsWith(QStringLiteral("streaming"))) {
             m_inputView->setNotice(QString());   // a feed starting or stopping: its own message shows
@@ -1276,9 +1280,53 @@ void MainWindow::buildUi() {
     rateLabel->setToolTip(QStringLiteral("DeckLink cards capture embedded and analog audio at 48 kHz only"));
     deckAudioLayout->addWidget(rateLabel, 1, 2);
     deckAudioLayout->addWidget(new QLabel(QStringLiteral("Level meters and the monitored pair are on the Video Preview tab."), deckAudioBox), 2, 0, 1, 3);
+    // VBI lines carried into the picture: the DeckLink SDK's VANC source
+    // line mapping (up to three lines, 1-30), on the cards that answer for
+    // it (an SDI-only DeckLink SDI 4K answers as well: what it does there is
+    // not tested yet). Held on the card while the preview or a session runs
+    // (BackendController::holdVbiLines). Below them the VBI frame: every VBI
+    // line the card gives, above the SD picture (ffmpeg-ma's vbi_frame,
+    // vrecord patch 0104)
+    auto* deckVbiBox = new QGroupBox(QStringLiteral("VBI lines"), deckTab);
+    auto* deckVbiLayout = new QGridLayout(deckVbiBox);
+    QStringList vbiLineItems{QStringLiteral("Off")};
+    for (int line = 1; line <= 30; ++line) {
+        vbiLineItems << QString::number(line);
+    }
+    for (int i = 0; i < 3; ++i) {
+        QComboBox* combo = makeCombo(vbiLineItems);
+        combo->setToolTip(QStringLiteral("A VBI line (1-30) the card carries into the captured picture (the DeckLink SDK's VANC source\n"
+                                         "line mapping) - for example 21 for NTSC closed captions, 22 / 23 for PAL WSS or teletext.\n"
+                                         "Off: none. Up to three lines. Which inputs a card does this on depends on the model."));
+        deckVbiLayout->addWidget(new QLabel(QStringLiteral("Line %1").arg(QChar(QLatin1Char('A').unicode() + i)), deckVbiBox), 0, i);
+        deckVbiLayout->addWidget(combo, 1, i);
+        m_deckVbiLineCombos << combo;
+    }
+    m_deckVbiNote = new QLabel(deckVbiBox);
+    m_deckVbiNote->setWordWrap(true);
+    deckVbiLayout->addWidget(m_deckVbiNote, 2, 0, 1, 3);
+    m_deckVbiFrameCheck = makeCheckBox(QStringLiteral("Record every VBI line above the picture (NTSC and PAL: 720x512 / 720x608)"));
+    m_deckVbiFrameCheck->setToolTip(QStringLiteral("On: NTSC and PAL captures carry every VBI line the card gives above the picture, at the D-10 / IMX\n"
+                                                   "archive sizes: 720x608 for PAL (32 rows: lines 7-22 and 320-335) and 720x512 for NTSC (26 rows:\n"
+                                                   "lines 8-20 and 270-282, above the whole 486-line picture). A line the card does not give stays\n"
+                                                   "black, and the ingest log says which lines it gave. The DeckLink SDK documents ancillary capture\n"
+                                                   "for SDI inputs; what a card gives on its other inputs depends on the model. HD is captured as before."));
+    m_deckVbiPreviewCheck = makeCheckBox(QStringLiteral("Show the VBI lines in the preview"));
+    m_deckVbiPreviewCheck->setToolTip(QStringLiteral("On: the preview shows the whole frame, the VBI rows above the picture. Off: the picture only.\n"
+                                                     "The recording keeps them either way; the scopes and the relay take the picture only."));
+    m_deckVbiAccessCropCheck = makeCheckBox(QStringLiteral("Leave the VBI lines out of the access MP4"));
+    m_deckVbiAccessCropCheck->setToolTip(QStringLiteral("On: the access MP4 holds the picture only (720x576 PAL / 720x480 NTSC), for viewing.\n"
+                                                        "Off: the whole frame, VBI rows included. The preservation file keeps them either way."));
+    m_deckVbiFrameNote = new QLabel(deckVbiBox);
+    m_deckVbiFrameNote->setWordWrap(true);
+    deckVbiLayout->addWidget(m_deckVbiFrameCheck, 3, 0, 1, 3);
+    deckVbiLayout->addWidget(m_deckVbiPreviewCheck, 4, 0, 1, 3);
+    deckVbiLayout->addWidget(m_deckVbiAccessCropCheck, 5, 0, 1, 3);
+    deckVbiLayout->addWidget(m_deckVbiFrameNote, 6, 0, 1, 3);
     deckRoot->addWidget(deckInputBox);
     deckRoot->addWidget(deckOutputBox);
     deckRoot->addWidget(deckAudioBox);
+    deckRoot->addWidget(deckVbiBox);
     deckRoot->addLayout(deckLowerRow);
     deckRoot->addStretch();
     m_tabs->addTab(deckTab, QStringLiteral("Decklink"));
@@ -1447,9 +1495,28 @@ void MainWindow::buildUi() {
     auto* uvcRecordNote = new QLabel(QStringLiteral("Encode = as for a card. Stream copy = the device's own video untouched (no access MP4, framemd5 or QC files)."), uvcRecordBox);
     uvcRecordNote->setWordWrap(true);
     uvcRecordLayout->addWidget(uvcRecordNote, 1);
+    // VBI pin mode: a device that delivers the vertical blanking interval
+    // with the picture (720x608 PAL / 720x512 NTSC, the 32 VBI rows above
+    // the picture) is chosen by its size; this box says whether the device
+    // offers one and how the VBI rows are treated
+    auto* uvcVbiBox = new QGroupBox(QStringLiteral("VBI lines"), uvcTab);
+    auto* uvcVbiLayout = new QVBoxLayout(uvcVbiBox);
+    m_uvcVbiNote = new QLabel(uvcVbiBox);
+    m_uvcVbiNote->setWordWrap(true);
+    m_uvcVbiPreviewCheck = makeCheckBox(QStringLiteral("Show the VBI lines in the preview"));
+    m_uvcVbiPreviewCheck->setToolTip(QStringLiteral("On: the preview shows the whole frame, the VBI rows (teletext, closed captions, VITC, WSS,\n"
+                                                    "test signals) above the picture. Off: the picture only. The recording always keeps them;\n"
+                                                    "the scopes always take the picture only (its line numbers and levels)."));
+    m_uvcVbiAccessCropCheck = makeCheckBox(QStringLiteral("Leave the VBI lines out of the access MP4"));
+    m_uvcVbiAccessCropCheck->setToolTip(QStringLiteral("On: the access MP4 holds the picture only (720x576 / 720x480), for viewing.\n"
+                                                       "Off: the whole frame, VBI rows included. The preservation file keeps them either way."));
+    uvcVbiLayout->addWidget(m_uvcVbiNote);
+    uvcVbiLayout->addWidget(m_uvcVbiPreviewCheck);
+    uvcVbiLayout->addWidget(m_uvcVbiAccessCropCheck);
     uvcRoot->addWidget(uvcIntro);
     uvcRoot->addWidget(uvcDeviceBox);
     uvcRoot->addWidget(uvcModeBox);
+    uvcRoot->addWidget(uvcVbiBox);
     m_uvcControls = new UvcControls(uvcTab);
     connect(m_uvcControls, &UvcControls::message, this, [this](const QString& text) { appendActivity(text); });
     connect(m_uvcControls, &UvcControls::inputStandardChanged, this, &MainWindow::onUvcStandardChanged);
@@ -2304,7 +2371,8 @@ void MainWindow::buildUi() {
     for (auto* check : {m_enableSuffixCheck, m_mp4Check, m_frameMd5Check, m_timecodeVttCheck, m_qcToolsCheck,
                         m_dvOptionSCheck, m_dvOptionDCheck, m_dvOptionTCheck, m_dvOptionTcCheck, m_ccVttCheck,
                         m_ccSrtCheck, m_capToMp4Check, m_colorSafeCheck, m_invertPhase2Check, m_invertPhase4Check,
-                        m_previewRelayCheck, m_testSignalOutputCheck, m_enforceAspectCheck, m_misrcLinkCheck}) {
+                        m_previewRelayCheck, m_testSignalOutputCheck, m_enforceAspectCheck, m_misrcLinkCheck,
+                        m_uvcVbiAccessCropCheck, m_deckVbiAccessCropCheck}) {
         connect(check, &QCheckBox::toggled, this, updateSlots);
     }
     for (QCheckBox* check : std::as_const(m_misrcStopChecks)) {
@@ -2487,6 +2555,32 @@ void MainWindow::buildUi() {
     }
     for (QComboBox* combo : {m_uvcScanCombo, m_uvcRecordCombo}) {
         connect(combo, &QComboBox::activated, this, [this](int) { updateDerivedState(); });
+    }
+    // the preview shows or crops the VBI rows: it opens again for it
+    connect(m_uvcVbiPreviewCheck, &QCheckBox::toggled, this, [this, restartPreviewIfRunning](bool) {
+        updateDerivedState();
+        restartPreviewIfRunning();
+    });
+    // DeckLink VBI lines: a running DeckLink preview opens again with them
+    for (QComboBox* combo : std::as_const(m_deckVbiLineCombos)) {
+        connect(combo, &QComboBox::activated, this, [this, restartPreviewIfRunning](int) {
+            updateDerivedState();
+            const QRadioButton* deckRadio = m_inputChoiceRadios.value(QStringLiteral("0"));
+            if (deckRadio && deckRadio->isChecked()) {
+                restartPreviewIfRunning();
+            }
+        });
+    }
+    // the DeckLink VBI frame, and whether the preview shows its VBI rows: a
+    // running DeckLink preview opens again for it
+    for (QCheckBox* check : {m_deckVbiFrameCheck, m_deckVbiPreviewCheck}) {
+        connect(check, &QCheckBox::toggled, this, [this, restartPreviewIfRunning](bool) {
+            updateDerivedState();
+            const QRadioButton* deckRadio = m_inputChoiceRadios.value(QStringLiteral("0"));
+            if (deckRadio && deckRadio->isChecked()) {
+                restartPreviewIfRunning();
+            }
+        });
     }
     // AJA: a new card shows its details and inputs; any AJA choice
     // relaunches the AJA preview
@@ -2807,6 +2901,8 @@ void MainWindow::populateFromConfig() {
         }
         setChoice(m_uvcScanCombo, m_config.value(QStringLiteral("UVC_SCAN_CHOICE")), Uvc::scanChoices().first());
         setChoice(m_uvcRecordCombo, m_config.value(QStringLiteral("UVC_RECORD_CHOICE")), Uvc::recordChoices().first());
+        m_uvcVbiPreviewCheck->setChecked(m_config.value(QStringLiteral("UVC_VBI_PREVIEW"), QStringLiteral("true")) == QStringLiteral("true"));
+        m_uvcVbiAccessCropCheck->setChecked(m_config.value(QStringLiteral("UVC_VBI_ACCESS_CROP"), QStringLiteral("true")) == QStringLiteral("true"));
     }
     // AJA: the saved card stands until the cards are listed
     {
@@ -2832,6 +2928,12 @@ void MainWindow::populateFromConfig() {
     m_testSignalOutputCheck->setChecked(false);
     m_mediaIdTypeEdit->setText(m_config.value(QStringLiteral("MEDIA_ID_TYPE")));
     m_webVttExtraEdit->setText(m_config.value(QStringLiteral("WEBVTT_EXTRA")));
+    for (int i = 0; i < m_deckVbiLineCombos.size(); ++i) {
+        setChoice(m_deckVbiLineCombos.at(i), m_config.value(QStringLiteral("DECKLINK_VBI_LINE_%1").arg(i + 1)), QStringLiteral("Off"));
+    }
+    m_deckVbiFrameCheck->setChecked(m_config.value(QStringLiteral("DECKLINK_VBI_FRAME")) == QStringLiteral("true"));
+    m_deckVbiPreviewCheck->setChecked(m_config.value(QStringLiteral("DECKLINK_VBI_PREVIEW"), QStringLiteral("true")) == QStringLiteral("true"));
+    m_deckVbiAccessCropCheck->setChecked(m_config.value(QStringLiteral("DECKLINK_VBI_ACCESS_CROP"), QStringLiteral("true")) == QStringLiteral("true"));
 }
 
 void MainWindow::syncConfigFromUi() {
@@ -2840,6 +2942,13 @@ void MainWindow::syncConfigFromUi() {
     }
     m_config.setValue(QStringLiteral("ID"), m_idEdit->text().trimmed());
     m_config.setValue(QStringLiteral("DIR"), m_dirEdit->text().trimmed());
+    for (int i = 0; i < m_deckVbiLineCombos.size(); ++i) {
+        m_config.setValue(QStringLiteral("DECKLINK_VBI_LINE_%1").arg(i + 1), m_deckVbiLineCombos.at(i)->currentText());
+    }
+    const auto onOff = [](const QCheckBox* check) { return check->isChecked() ? QStringLiteral("true") : QStringLiteral("false"); };
+    m_config.setValue(QStringLiteral("DECKLINK_VBI_FRAME"), onOff(m_deckVbiFrameCheck));
+    m_config.setValue(QStringLiteral("DECKLINK_VBI_PREVIEW"), onOff(m_deckVbiPreviewCheck));
+    m_config.setValue(QStringLiteral("DECKLINK_VBI_ACCESS_CROP"), onOff(m_deckVbiAccessCropCheck));
     m_config.setValue(QStringLiteral("LOGDIR"), m_logDirEdit->text().trimmed());
     m_config.setValue(QStringLiteral("VRECORD_PLAY_FILE"), m_playFileEdit->text().trimmed());
     m_config.setValue(QStringLiteral("TECHNICIAN"), m_technicianEdit->text().trimmed());
@@ -2931,6 +3040,8 @@ void MainWindow::syncConfigFromUi() {
         m_config.setValue(QStringLiteral("UVC_FPS_CHOICE"), m_uvcRateCombo->currentText());
         m_config.setValue(QStringLiteral("UVC_SCAN_CHOICE"), m_uvcScanCombo->currentText());
         m_config.setValue(QStringLiteral("UVC_RECORD_CHOICE"), m_uvcRecordCombo->currentText());
+        m_config.setValue(QStringLiteral("UVC_VBI_PREVIEW"), m_uvcVbiPreviewCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
+        m_config.setValue(QStringLiteral("UVC_VBI_ACCESS_CROP"), m_uvcVbiAccessCropCheck->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
     }
     if (m_ajaCardCombo) {
         const QString spec = m_ajaCardCombo->currentData().toString();
@@ -3395,7 +3506,92 @@ void MainWindow::updateUvcModeChoices() {
     const QString rate = current(m_uvcRateCombo, QStringLiteral("UVC_FPS_CHOICE"));
     const QStringList rates = Uvc::rateChoices(m_uvcModes, m_uvcFormatCombo->currentText(), m_uvcSizeCombo->currentText(), m_uvcModesDevice);
     refill(m_uvcRateCombo, autoOk ? rates : Uvc::withoutAuto(rates), rate);
+    updateUvcVbiNote();
     updateDerivedState();
+}
+
+// the VBI line choices: on the cards that carry VBI lines into the
+// picture; a card that does not keeps them off
+void MainWindow::updateDeckVbiState() {
+    if (!m_deckVbiNote) {
+        return;
+    }
+    const QString device = m_deckLinkCombo->currentData().toString();
+    const DeckLinkDeviceInfo* info = nullptr;
+    for (const DeckLinkDeviceInfo& candidate : std::as_const(m_devices)) {
+        if (candidate.ffmpegName == device) {
+            info = &candidate;
+        }
+    }
+    const bool supported = info && info->supportsVbiLineMapping;
+    for (QComboBox* combo : std::as_const(m_deckVbiLineCombos)) {
+        combo->setEnabled(supported);
+    }
+    QString text;
+    if (!info) {
+        text = QStringLiteral("Choose a card. Cards that take the SDK's VANC source line mapping carry up to three VBI lines into the captured picture.");
+    } else if (!supported) {
+        text = QStringLiteral("%1 does not carry VBI lines into the picture (it does not take the SDK's VANC source line mapping).").arg(info->modelName);
+    } else {
+        QStringList lines;
+        for (QComboBox* combo : std::as_const(m_deckVbiLineCombos)) {
+            if (combo->currentText() != QStringLiteral("Off")) {
+                lines << combo->currentText();
+            }
+        }
+        text = lines.isEmpty() ? QStringLiteral("%1 takes the VANC source line mapping: up to three VBI lines into the picture.").arg(info->modelName)
+                               : QStringLiteral("Line%1 %2 into the picture of the preview and the recordings.")
+                                     .arg(lines.size() > 1 ? QStringLiteral("s") : QString(), lines.join(QStringLiteral(", ")));
+    }
+    m_deckVbiNote->setText(text);
+
+    // the VBI frame: ffmpeg-ma's vbi_frame (vrecord patch 0104), NTSC and PAL
+    // without the option the box can only be ticked off: a recording asked
+    // for with it ticked stops (vrecord needs ffmpeg-ma's vbi_frame), so a
+    // ticked box stays clickable
+    const bool hasVbiFrame = m_backend.ffmpegHasDemuxerOption(QStringLiteral("decklink"), QStringLiteral("vbi_frame"));
+    m_deckVbiFrameCheck->setEnabled(hasVbiFrame || m_deckVbiFrameCheck->isChecked());
+    QString frameText;
+    if (!hasVbiFrame) {
+        frameText = QStringLiteral("This ffmpeg-ma has no vbi_frame option (vrecord's ffmpeg-ma patch 0104), so every VBI line cannot be recorded with it.");
+        if (m_deckVbiFrameCheck->isChecked()) {
+            frameText += QStringLiteral(" NTSC and PAL recordings from the card stop while the box is ticked: untick it to record them without the VBI lines.");
+        }
+    } else {
+        frameText = QStringLiteral("Every VBI line: NTSC 720x512 (26 VBI rows above the 486-line picture), PAL 720x608 (32 rows above 576). "
+                                   "HD is captured as before.");
+        const QString report = m_backend.lastVbiFrameReport(device);
+        if (!report.isEmpty()) {
+            frameText += QStringLiteral(" Last preview: %1").arg(report.mid(report.indexOf(QLatin1Char(':')) + 2));
+        }
+    }
+    m_deckVbiFrameNote->setText(frameText);
+}
+
+// what the device offers for VBI pin mode: its VBI sizes (720x608 PAL /
+// 720x512 NTSC), and whether the chosen size is one
+void MainWindow::updateUvcVbiNote() {
+    if (!m_uvcVbiNote) {
+        return;
+    }
+    QStringList vbiSizes;
+    for (int i = 0; i < m_uvcSizeCombo->count(); ++i) {
+        if (VideoModes::isVbiSize(m_uvcSizeCombo->itemText(i))) {
+            vbiSizes << m_uvcSizeCombo->itemText(i);
+        }
+    }
+    const QString size = m_uvcSizeCombo->currentText();
+    QString text;
+    if (VideoModes::isVbiSize(size)) {
+        text = QStringLiteral("Recording the VBI lines: %1 is the picture with the 32 VBI rows above it.").arg(size);
+    } else if (!vbiSizes.isEmpty()) {
+        text = QStringLiteral("This device can deliver the VBI lines: choose %1 as the Size.").arg(vbiSizes.join(QStringLiteral(" or ")));
+    } else if (m_uvcModes.isEmpty()) {
+        text = QStringLiteral("A device that delivers the VBI lines lists 720x608 (PAL) or 720x512 (NTSC) as a size.");
+    } else {
+        text = QStringLiteral("This device lists no size with the VBI lines (720x608 PAL / 720x512 NTSC): it delivers the picture only.");
+    }
+    m_uvcVbiNote->setText(text);
 }
 
 void MainWindow::saveConfig() {
@@ -3760,12 +3956,13 @@ bool MainWindow::activeInputHd(bool* known, QString* label) const {
                 if (label) {
                     *label = QStringLiteral("UVC Auto (%1x%2)").arg(opened.width()).arg(opened.height());
                 }
-                return opened.height() > 576;
+                return opened.height() > 576 && !VideoModes::sdRaster(opened.width(), opened.height()).isValid();
             }
             *known = false;
             return m_lastStandardHd;
         }
-        return match.captured(2).toInt() > 576;
+        // a VBI raster (720x608 / 720x512) is SD
+        return match.captured(2).toInt() > 576 && !VideoModes::sdRaster(match.captured(1).toInt(), match.captured(2).toInt()).isValid();
     }
     if (input == QStringLiteral("1")) {
         if (label) {
@@ -4516,6 +4713,127 @@ QStringList MainWindow::runSelfTest() {
                                               "interlace=scan=tff:lowpass=linear,setfield=tff")
                   && crop.startsWith(QStringLiteral("scale=1920:1440,crop=1920:1080:0:180,setsar=1,")),
               QStringList{hdToSd, filmTo50, p59ToI50, palPass, pillar, crop}.join(QStringLiteral(" | ")));
+        // VBI pin mode rasters (720x608 / 720x512): SD, the 32 VBI rows above
+        // the picture; played out as the picture (VBI rows cropped, fields kept)
+        const VideoMode ntsc = VideoModes::forStandard(QStringLiteral("NTSC"));
+        const QString pal608 = buildFilter(src(720, 608, 25, 1, QStringLiteral("tff")), pal, 4.0 / 3.0, Scaling::Fit, RateMethod::Nearest);
+        const QString ntsc512 = buildFilter(src(720, 512, 30000, 1001, QStringLiteral("tff")), ntsc, 4.0 / 3.0, Scaling::Fit, RateMethod::Nearest);
+        const VideoModes::SdRaster r608 = VideoModes::sdRaster(720, 608);
+        const VideoModes::SdRaster r512 = VideoModes::sdRaster(720, 512);
+        const VideoModes::SdRaster r576 = VideoModes::sdRaster(720, 576);
+        check(QStringLiteral("VBI pin mode rasters: 720x608 / 720x512 are SD with 32 VBI rows; playout sends the picture"),
+              r608.lines == 625 && r608.activeHeight == 576 && r608.vbiRows == 32
+                  && r512.lines == 525 && r512.activeHeight == 480 && r512.vbiRows == 32
+                  && r576.isValid() && !r576.hasVbi() && !VideoModes::sdRaster(1280, 608).isValid()
+                  && VideoModes::isVbiSize(QStringLiteral("720x608")) && VideoModes::isVbiSize(QStringLiteral("704x512"))
+                  && !VideoModes::isVbiSize(QStringLiteral("720x576")) && !VideoModes::isVbiSize(QStringLiteral("Auto"))
+                  && VideoModes::activeHeight(720, 608) == 576 && VideoModes::activeHeight(1920, 1080) == 1080
+                  && isSdRaster(720, 608) && isSdRaster(720, 512)
+                  && pal608 == QStringLiteral("crop=720:576:0:32,setfield=tff")
+                  && ntsc512.startsWith(QStringLiteral("crop=720:480:0:32,")),
+              QStringList{pal608, ntsc512}.join(QStringLiteral(" | ")));
+        // DeckLink VBI lines: three choices (Off, 1-30), off on a card that
+        // does not take them; a line outside 1-30 is refused before the card
+        {
+            updateDeckVbiState();
+            const QString device = m_deckLinkCombo->currentData().toString();
+            bool supported = false;
+            for (const DeckLinkDeviceInfo& info : std::as_const(m_devices)) {
+                supported = supported || (info.ffmpegName == device && info.supportsVbiLineMapping);
+            }
+            bool choicesOk = m_deckVbiLineCombos.size() == 3;
+            for (QComboBox* combo : std::as_const(m_deckVbiLineCombos)) {
+                choicesOk = choicesOk && combo->count() == 31 && combo->itemText(0) == QStringLiteral("Off")
+                            && combo->itemText(30) == QStringLiteral("30") && combo->isEnabled() == supported;
+            }
+            QString refused;
+            const bool outOfRange = !DeckLinkDiscovery::holdVbiLines(QStringLiteral("no such card"), {{31, 0, 0}}, &refused)
+                                    && refused.contains(QStringLiteral("1 to 30"));
+            check(QStringLiteral("DeckLink VBI lines: Off / 1-30, enabled only on a card that takes them"),
+                  choicesOk && outOfRange,
+                  QStringLiteral("card=%1 supported=%2 note=%3 refused=%4")
+                      .arg(device.isEmpty() ? QStringLiteral("(none)") : device, supported ? QStringLiteral("yes") : QStringLiteral("no"), m_deckVbiNote->text(), refused));
+        }
+        // the preview / scope crop (VideoModes::vbiCropFilter) through ffmpeg:
+        // 608 -> 576 and 512 -> 480 from row 32, 576 untouched
+        if (QFileInfo::exists(m_backend.ffmpegExecutable())) {
+            QStringList sizes;
+            for (const QString& size : {QStringLiteral("720x608"), QStringLiteral("720x512"), QStringLiteral("720x576")}) {
+                QProcess ffmpeg;
+                Platform::prepareChild(&ffmpeg);
+                ffmpeg.setProcessChannelMode(QProcess::MergedChannels);
+                ffmpeg.start(m_backend.ffmpegExecutable(),
+                             {QStringLiteral("-hide_banner"), QStringLiteral("-nostdin"), QStringLiteral("-f"), QStringLiteral("lavfi"),
+                              QStringLiteral("-i"), QStringLiteral("testsrc=size=%1:r=25").arg(size), QStringLiteral("-frames:v"), QStringLiteral("1"),
+                              QStringLiteral("-vf"), VideoModes::vbiCropFilter() + QStringLiteral(",showinfo"), QStringLiteral("-f"), QStringLiteral("null"),
+                              QStringLiteral("-")});
+                ffmpeg.waitForFinished(20000);
+                const QRegularExpression shown(QStringLiteral(" s:(\\d+x\\d+)"));
+                const auto match = shown.match(QString::fromUtf8(ffmpeg.readAll()));
+                sizes << (match.hasMatch() ? match.captured(1) : QStringLiteral("?"));
+            }
+            check(QStringLiteral("VBI crop filter (preview / scopes) through ffmpeg"),
+                  sizes == QStringList{QStringLiteral("720x576"), QStringLiteral("720x480"), QStringLiteral("720x576")},
+                  sizes.join(QStringLiteral(" ")));
+        }
+        // the DeckLink VBI frame (ffmpeg-ma's vbi_frame, vrecord patch 0104):
+        // the bundled ffmpeg-ma has the option, the rows per mode (32 PAL, 26
+        // NTSC, none for HD or with the option off), and the frame's check box
+        // is enabled only with an ffmpeg-ma that has it, or while it is ticked
+        {
+            const bool hasVbiFrame = m_backend.ffmpegHasDemuxerOption(QStringLiteral("decklink"), QStringLiteral("vbi_frame"));
+            VrecordConfig on;
+            on.setValue(QStringLiteral("DECKLINK_VBI_FRAME"), QStringLiteral("true"));
+            VrecordConfig off;
+            off.setValue(QStringLiteral("DECKLINK_VBI_FRAME"), QStringLiteral("false"));
+            const bool rowsOk = VideoModes::deckLinkVbiRows(QStringLiteral("pal")) == 32 && VideoModes::deckLinkVbiRows(QStringLiteral("pal ")) == 32
+                                && VideoModes::deckLinkVbiRows(QStringLiteral("ntsc")) == 26 && VideoModes::deckLinkVbiRows(QStringLiteral("Hi50")) == 0
+                                && m_backend.deckLinkVbiRows(on, QStringLiteral("pal")) == (hasVbiFrame ? 32 : 0)
+                                && m_backend.deckLinkVbiRows(on, QStringLiteral("ntsc")) == (hasVbiFrame ? 26 : 0)
+                                && m_backend.deckLinkVbiRows(on, QStringLiteral("Hi50")) == 0
+                                && m_backend.deckLinkVbiRows(off, QStringLiteral("pal")) == 0;
+            updateDeckVbiState();
+            check(QStringLiteral("DeckLink VBI frame: ffmpeg-ma's decklink input has vbi_frame (vrecord patch 0104)"), hasVbiFrame,
+                  QDir::toNativeSeparators(m_backend.ffmpegExecutable()));
+            check(QStringLiteral("DeckLink VBI frame: 32 rows PAL, 26 NTSC, none for HD; the check box follows ffmpeg-ma"),
+                  rowsOk && m_deckVbiFrameCheck->isEnabled() == (hasVbiFrame || m_deckVbiFrameCheck->isChecked()),
+                  QStringLiteral("enabled=%1 note=%2").arg(m_deckVbiFrameCheck->isEnabled() ? QStringLiteral("yes") : QStringLiteral("no"),
+                                                           m_deckVbiFrameNote->text()));
+        }
+        // its preview / scope / relay crop (VideoModes::deckLinkVbiCropFilter)
+        // through ffmpeg: the VBI rows drawn white and the picture's first
+        // two rows grey, so the crop must keep the grey (YMAX ~126) and drop
+        // the white (YMAX 235); a frame without VBI rows stays as it is
+        if (QFileInfo::exists(m_backend.ffmpegExecutable())) {
+            QStringList results2;
+            bool cropOk = true;
+            struct Case { int width, height, vbiRows, wantHeight; bool cropped; };
+            for (const Case& c : {Case{720, 608, 32, 576, true}, Case{720, 512, 26, 486, true},
+                                  Case{720, 576, 32, 576, false}, Case{720, 486, 26, 486, false}}) {
+                QProcess ffmpeg;
+                Platform::prepareChild(&ffmpeg);
+                ffmpeg.setProcessChannelMode(QProcess::MergedChannels);
+                const QString draw = QStringLiteral("format=yuv422p,drawbox=x=0:y=0:w=iw:h=%1:color=white:t=fill,drawbox=x=0:y=%1:w=iw:h=2:color=gray:t=fill")
+                                         .arg(c.vbiRows);
+                ffmpeg.start(m_backend.ffmpegExecutable(),
+                             {QStringLiteral("-hide_banner"), QStringLiteral("-nostdin"), QStringLiteral("-f"), QStringLiteral("lavfi"),
+                              QStringLiteral("-i"), QStringLiteral("color=black:size=%1x%2:r=25").arg(c.width).arg(c.height),
+                              QStringLiteral("-frames:v"), QStringLiteral("1"),
+                              QStringLiteral("-vf"), QStringLiteral("%1,%2,signalstats,metadata=mode=print:key=lavfi.signalstats.YMAX,showinfo")
+                                                         .arg(draw, VideoModes::deckLinkVbiCropFilter()),
+                              QStringLiteral("-f"), QStringLiteral("null"), QStringLiteral("-")});
+                ffmpeg.waitForFinished(20000);
+                const QString log = QString::fromUtf8(ffmpeg.readAll());
+                const auto size = QRegularExpression(QStringLiteral(" s:(\\d+)x(\\d+)")).match(log);
+                const auto ymax = QRegularExpression(QStringLiteral("lavfi\\.signalstats\\.YMAX=(\\d+)")).match(log);
+                const int height = size.hasMatch() ? size.captured(2).toInt() : 0;
+                const int y = ymax.hasMatch() ? ymax.captured(1).toInt() : -1;
+                const bool ok = height == c.wantHeight && (c.cropped ? (y > 90 && y < 200) : y >= 230);
+                cropOk = cropOk && ok;
+                results2 << QStringLiteral("%1x%2 -> %3 (YMAX %4)").arg(c.width).arg(c.height).arg(height).arg(y);
+            }
+            check(QStringLiteral("DeckLink VBI frame crop (preview / scopes / relay) through ffmpeg"), cropOk, results2.join(QStringLiteral(", ")));
+        }
     }
     // UVC: DirectShow / V4L2 / AVFoundation listings parse, the choices follow
     // the device, and the capture input is built for each system
@@ -4689,6 +5007,7 @@ QStringList MainWindow::runSelfTest() {
             const QString gvInput = Uvc::inputArguments(Uvc::Api::AvFoundation, gv, &gvAudioInput).join(QLatin1Char(' '));
             const QString gvCapture = Uvc::gvusb2CaptureArguments(gv.audioDevice, Uvc::kAuto, Uvc::kAuto, QStringLiteral("-")).join(QLatin1Char(' '));
             const QString gvNtsc = Uvc::gvusb2CaptureArguments(QString(), QStringLiteral("720x480"), Uvc::kAuto, QStringLiteral("-")).join(QLatin1Char(' '));
+            const QString gvPalVbi = Uvc::gvusb2CaptureArguments(gv.audioDevice, QStringLiteral("720x608"), Uvc::kAuto, QStringLiteral("-")).join(QLatin1Char(' '));
             int otherAudioInput = -2;
             const QString gvOther = Uvc::gvusb2InputArguments(Uvc::Api::AvFoundation, QStringLiteral("USB Digital Audio"), QStringLiteral("pipe:0"),
                                                               &otherAudioInput).join(QLatin1Char(' '));
@@ -4697,6 +5016,8 @@ QStringList MainWindow::runSelfTest() {
             const bool gvOk = gvInput == QStringLiteral("-f matroska -thread_queue_size 1024 -i pipe:0") && gvAudioInput == 0
                               && gvCapture == QStringLiteral("--mkv --stats-interval 0 -o -")
                               && gvNtsc == QStringLiteral("--mkv --stats-interval 0 --standard ntsc --no-audio -o -")
+                              && gvPalVbi == QStringLiteral("--mkv --stats-interval 0 --standard pal --vbi -o -")
+                              && Uvc::gvusb2Standard(QStringLiteral("720x512"), Uvc::kAuto) == QStringLiteral("ntsc")
                               && gvOther == QStringLiteral("-f matroska -thread_queue_size 1024 -i pipe:0 -f avfoundation -thread_queue_size 1024 "
                                                            "-i none:USB Digital Audio")
                               && otherAudioInput == 1
@@ -4706,7 +5027,10 @@ QStringList MainWindow::runSelfTest() {
                               && Uvc::currentDeviceId(QStringLiteral("gvusb2:svideo")) == Uvc::kGvusb2Video
                               && Uvc::currentDeviceId(QStringLiteral("USB Video")) == QStringLiteral("USB Video")
                               && Uvc::autoAllowed(Uvc::Api::AvFoundation, gvModes, gv.videoDevice)
-                              && Uvc::sizeChoices(gvModes, Uvc::kAuto) == QStringList{Uvc::kAuto, QStringLiteral("720x576"), QStringLiteral("720x480")}
+                              && Uvc::sizeChoices(gvModes, Uvc::kAuto)
+                                     == QStringList{Uvc::kAuto, QStringLiteral("720x608"), QStringLiteral("720x576"), QStringLiteral("720x512"),
+                                                    QStringLiteral("720x480")}
+                              && Uvc::rateChoices(gvModes, Uvc::kAuto, QStringLiteral("720x608"), gv.videoDevice) == QStringList{Uvc::kAuto, QStringLiteral("25")}
                               && Uvc::rateChoices(gvModes, Uvc::kAuto, QStringLiteral("720x480"), gv.videoDevice) == QStringList{Uvc::kAuto, QStringLiteral("29.97")}
                               && Uvc::rateChoices(gvModes, Uvc::kAuto, Uvc::kAuto, gv.videoDevice)
                                      == QStringList{Uvc::kAuto, QStringLiteral("29.97"), QStringLiteral("25")};
@@ -5606,6 +5930,7 @@ void MainWindow::updateDerivedState() {
     applyMisrcLink();
     applyCodecConstraints();
     autoAspectForStandard();
+    updateDeckVbiState();
     syncConfigFromUi();
     const bool ffplayMonitor = m_ffplayMonitorCheck->isChecked();
     m_playbackViewCombo->setEnabled(ffplayMonitor);

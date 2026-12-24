@@ -1,5 +1,7 @@
 #include "VrecordConfig.h"
 
+#include "VideoModes.h"
+
 #include "VrecordOptions.h"
 
 #include <QDir>
@@ -280,6 +282,22 @@ QString VrecordConfig::summary() const {
         lines << QStringLiteral("Standard: %1%2").arg(value(QStringLiteral("STANDARD_CHOICE")),
                                                       value(QStringLiteral("STANDARD_ENFORCE_CHOICE")) == QStringLiteral("true")
                                                           ? QStringLiteral(" (set by hand)") : QStringLiteral(" (Auto - follows the input)"));
+        // the VBI frame (NTSC and PAL only) and the lines mapped into the picture
+        if (value(QStringLiteral("DECKLINK_VBI_FRAME")) == QStringLiteral("true")) {
+            lines << QStringLiteral("VBI lines: every line the card gives, above an NTSC / PAL picture (720x512 / 720x608); access MP4 %1")
+                         .arg(value(QStringLiteral("DECKLINK_VBI_ACCESS_CROP"), QStringLiteral("true")) == QStringLiteral("false")
+                                  ? QStringLiteral("keeps them") : QStringLiteral("picture only"));
+        }
+        QStringList mapped;
+        for (int i = 1; i <= 3; ++i) {
+            const int line = value(QStringLiteral("DECKLINK_VBI_LINE_%1").arg(i)).toInt();   // "Off" -> 0
+            if (line >= 1 && line <= 30) {
+                mapped << QString::number(line);
+            }
+        }
+        if (!mapped.isEmpty()) {
+            lines << QStringLiteral("VBI lines into the picture: %1").arg(mapped.join(QStringLiteral(", ")));
+        }
     } else if (deviceInput == QStringLiteral("3")) {
         lines << QStringLiteral("Device Input: UVC");
         lines << QStringLiteral("Video Device: %1").arg(value(QStringLiteral("UVC_VIDEO_DEVICE_NAME"), value(QStringLiteral("UVC_VIDEO_DEVICE"))));
@@ -291,6 +309,11 @@ QString VrecordConfig::summary() const {
                                                             value(QStringLiteral("UVC_FPS_CHOICE"), QStringLiteral("Auto")),
                                                             value(QStringLiteral("UVC_SCAN_CHOICE"), QStringLiteral("Progressive")));
         lines << QStringLiteral("Recording: %1").arg(value(QStringLiteral("UVC_RECORD_CHOICE"), QStringLiteral("Encode")));
+        if (VideoModes::isVbiSize(value(QStringLiteral("UVC_SIZE_CHOICE")))) {
+            lines << QStringLiteral("VBI lines: recorded (32 rows above the picture); access MP4 %1")
+                         .arg(value(QStringLiteral("UVC_VBI_ACCESS_CROP"), QStringLiteral("true")) == QStringLiteral("false")
+                                  ? QStringLiteral("keeps them") : QStringLiteral("picture only"));
+        }
         lines << QStringLiteral("Container: %1").arg(value(QStringLiteral("CONTAINER_CHOICE")));
         lines << QStringLiteral("Video Codec: %1").arg(value(QStringLiteral("UVC_RECORD_CHOICE")) == QStringLiteral("Stream copy")
                                                            ? QStringLiteral("device stream (copied)")

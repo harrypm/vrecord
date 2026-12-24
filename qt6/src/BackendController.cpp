@@ -303,12 +303,18 @@ QString audioMeterFilter() {
 // the live preview's outputs: the picture scaled to the pane as BGRA on
 // stdout (with wssRows of the input's first lines at full width under it,
 // for the WSS reader) and the level meters (channels 1-4 of 8 when the
-// capture channels are "4")
-QStringList previewPipeOutputs(int width, int height, int wssRows, int usedChannels) {
-    const QString pictureFilter = QStringLiteral("scale=%1:%2:flags=fast_bilinear,setsar=1,format=bgra").arg(width).arg(height);
+// capture channels are "4"). vbiCrop: the filter that takes the input's VBI
+// frame down to its picture, whose first lines the WSS rows are; hideVbi:
+// the pane shows the picture only
+QStringList previewPipeOutputs(int width, int height, int wssRows, int usedChannels, const QString& vbiCrop = {}, bool hideVbi = false) {
+    QString pictureFilter = QStringLiteral("scale=%1:%2:flags=fast_bilinear,setsar=1,format=bgra").arg(width).arg(height);
+    if (hideVbi && !vbiCrop.isEmpty()) {
+        pictureFilter.prepend(vbiCrop + QLatin1Char(','));
+    }
+    const QString wssCrop = vbiCrop.isEmpty() ? QString() : vbiCrop + QLatin1Char(',');
     const QString videoFilter = wssRows > 0
-        ? QStringLiteral("split=2[pic][wss];[pic]%1[p];[wss]crop=iw:%2:0:0,format=bgra,pad=%3:%2:0:0[w];[p][w]vstack=inputs=2")
-              .arg(pictureFilter).arg(wssRows).arg(width)
+        ? QStringLiteral("split=2[pic][wss];[pic]%1[p];[wss]%4crop=iw:%2:0:0,format=bgra,pad=%3:%2:0:0[w];[p][w]vstack=inputs=2")
+              .arg(pictureFilter, QString::number(wssRows), QString::number(width), wssCrop)
         : pictureFilter;
     const QString meterFilter = usedChannels == 4
         ? QStringLiteral("pan=4c|c0=c0|c1=c1|c2=c2|c3=c3,") + audioMeterFilter()
@@ -574,6 +580,14 @@ FrameFeed* BackendController::startFeed(const QString& kind, const QList<FrameFe
         }
     });
     if (isInput) {
+        // the DeckLink VBI frame: which VBI lines the card gives
+        connect(feed, &FrameFeed::vbiFrameReport, feed, [this, feed](const QString& text) {
+            if (feed == m_previewFeed && !m_previewUvc && !m_previewAja) {
+                m_vbiFrameReport = text;
+                m_vbiFrameReportDevice = m_previewDevice;
+                emit vbiLinesStatus(QStringLiteral("Preview: %1").arg(text));
+            }
+        });
         connect(feed, &FrameFeed::inputSignal, feed, [this, feed](bool present) {
             if (feed == m_previewFeed) {
                 emit inputSignalPresent(present);
@@ -798,6 +812,14 @@ bool BackendController::startShellSession(const QString& mode, const QStringList
     }
 
     releaseDeckLink();
+    // a DeckLink capture with VBI lines into the picture: set on the card
+    // before ffmpeg opens it, held until the session ends
+    const bool deckLinkCapture = config.value(QStringLiteral("DEVICE_INPUT_CHOICE")) == QStringLiteral("0")
+                                 && !s_sessionArguments.contains(QStringLiteral("-s"))
+                                 && (mode == QStringLiteral("record") || mode == QStringLiteral("passthrough"));
+    if (deckLinkCapture) {
+        holdVbiLines(config);
+    }
 
     // same environment the native launchers give the GTK frontend: package
     // tools first, the POSIX tools, the resources in the shell's path form.
@@ -805,6 +827,12 @@ bool BackendController::startShellSession(const QString& mode, const QStringList
     // file this frontend writes) and no MSYS argument mangling of the filter
     // graphs.
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    // the VBI lines the card took (its readback), for the session's ingest log
+    env.remove(QStringLiteral("VRECORD_DECKLINK_VBI_LINES"));
+    if (deckLinkCapture && m_vbiHold) {
+        const std::array<int, 3> held = m_vbiHold->lines();
+        env.insert(QStringLiteral("VRECORD_DECKLINK_VBI_LINES"), QStringLiteral("%1 %2 %3").arg(held[0]).arg(held[1]).arg(held[2]));
+    }
 #ifdef Q_OS_WIN
     const QString nativeRoot = QDir::toNativeSeparators(m_packageRoot);
     env.insert(QStringLiteral("PATH"), QStringLiteral("%1\\bin;%2;%3")
@@ -885,6 +913,7 @@ bool BackendController::startShellSession(const QString& mode, const QStringList
         }
         stopSessionMonitor();
         process->deleteLater();
+        releaseVbiLinesIfIdle();
         emit shellFinished(mode, status == QProcess::CrashExit ? -1 : exitCode, message);
     });
     process->start(bash, shellArgs);
@@ -894,6 +923,7 @@ bool BackendController::startShellSession(const QString& mode, const QStringList
         }
         stopSessionMonitor();
         process->deleteLater();
+        releaseVbiLinesIfIdle();
         return false;
     }
     m_shellProcess = process;
@@ -1069,6 +1099,8 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
         m_outputClaimed = false;
     }
     stopFeed(m_previewFeed);
+    // VBI lines into the picture: the preview shows what the recording gets
+    holdVbiLines(config);
 
     const VideoMode mode = VideoModes::forStandard(config.value(QStringLiteral("STANDARD_CHOICE")).trimmed());
     // "Enforce manual selection": capture exactly the chosen standard (no
@@ -1088,10 +1120,25 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
     int width = 0;
     int height = 0;
     VideoModes::previewSize(frameMode.height, VideoModes::displayAspect(frameMode, config.value(QStringLiteral("ASPECT_RATIO_CHOICE"))), &width, &height);
+    // the VBI frame (DECKLINK_VBI_FRAME, ffmpeg-ma's vbi_frame): an NTSC or
+    // PAL capture carries the card's VBI lines above the picture. Shown
+    // (DECKLINK_VBI_PREVIEW), they make the pane taller at the picture's
+    // scale and it keeps its width, so PAL's WSS rows still fit at full
+    // width. The scopes, the WSS reader and the relay take the picture only.
+    // Captured at 10 bits: some cards give VBI lines only in 10-bit frames
+    const int vbiRows = deckLinkVbiRows(config, frameCode);
+    const bool showVbi = vbiRows > 0 && config.value(QStringLiteral("DECKLINK_VBI_PREVIEW"), QStringLiteral("true")) == QStringLiteral("true");
+    if (showVbi) {
+        int vbiPaneRows = qRound(double(height) * vbiRows / frameMode.height);
+        vbiPaneRows += vbiPaneRows % 2;
+        height += vbiPaneRows;
+    }
+    const QString vbiCrop = vbiRows > 0 ? VideoModes::deckLinkVbiCropFilter() : QString();
     m_previewFrameCode = frameCode;
     m_previewConfig = config;
-    // PAL: carry lines 23 / 336 (the first two rows) at full width under the
-    // picture for the WSS reader; the 4:3 PAL pane is 720 wide, 16:9 wider
+    // PAL: carry lines 23 / 336 (the picture's first two rows) at full width
+    // under the picture for the WSS reader; the 4:3 PAL pane is 720 wide,
+    // 16:9 wider
     m_previewWssRows = frameCode == QStringLiteral("pal") && width >= 720 ? 2 : 0;
     m_previewPictureHeight = height;
     m_wssFrameCounter = 0;
@@ -1137,7 +1184,7 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
     // colour bars into them, which reads as a signal); the pane says so
     QStringList deviceOptions{QStringLiteral("-draw_bars"), QStringLiteral("0"),
                               QStringLiteral("-video_input"), VrecordOptions::ffmpegVideoInput(config.value(QStringLiteral("VIDEO_INPUT_CHOICE"))),
-                              QStringLiteral("-raw_format"), QStringLiteral("uyvy422"),
+                              QStringLiteral("-raw_format"), vbiRows > 0 ? QStringLiteral("yuv422p10") : QStringLiteral("uyvy422"),
                               QStringLiteral("-audio_input"), VrecordOptions::ffmpegAudioInput(config.value(QStringLiteral("AUDIO_INPUT_CHOICE"))),
                               QStringLiteral("-channels"), audioChannels};
     // relay: capture the card's native 10-bit 4:2:2 (raw_format yuv422p10 =
@@ -1147,21 +1194,31 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
                                    QStringLiteral("-raw_format"), QStringLiteral("yuv422p10"),
                                    QStringLiteral("-audio_input"), VrecordOptions::ffmpegAudioInput(config.value(QStringLiteral("AUDIO_INPUT_CHOICE"))),
                                    QStringLiteral("-channels"), audioChannels};
-    const QStringList pipeOut = previewPipeOutputs(width, height, m_previewWssRows, usedChannels);
+    if (vbiRows > 0) {
+        deviceOptions << QStringLiteral("-vbi_frame") << QStringLiteral("1");
+        relayDeviceOptions << QStringLiteral("-vbi_frame") << QStringLiteral("1");
+    }
+    const QStringList pipeOut = previewPipeOutputs(width, height, m_previewWssRows, usedChannels, vbiCrop, vbiRows > 0 && !showVbi);
     // relay audio: the monitored stereo pair (1/2 unless chosen otherwise)
     const int pair = qBound(0, monitorPair(config), qMax(0, usedChannels / 2 - 1));
-    const QStringList relayOut{QStringLiteral("-map"), QStringLiteral("0:v:0"), QStringLiteral("-map"), QStringLiteral("0:a:0"),
-                               // re-pack rather than -c:v copy: a copied stream keeps the capture's
-                               // 1/1000000 time base and the muxer then cannot derive the mode
-                               QStringLiteral("-c:v"), QStringLiteral("v210"), QStringLiteral("-c:a"), QStringLiteral("pcm_s16le"),
-                               QStringLiteral("-af"), QStringLiteral("pan=stereo|c0=c%1|c1=c%2").arg(pair * 2).arg(pair * 2 + 1),
-                               QStringLiteral("-ar"), QStringLiteral("48000"),
-                               QStringLiteral("-f"), QStringLiteral("decklink"), relayDevice};
+    QStringList relayOut{QStringLiteral("-map"), QStringLiteral("0:v:0"), QStringLiteral("-map"), QStringLiteral("0:a:0"),
+                         // re-pack rather than -c:v copy: a copied stream keeps the capture's
+                         // 1/1000000 time base and the muxer then cannot derive the mode
+                         QStringLiteral("-c:v"), QStringLiteral("v210"), QStringLiteral("-c:a"), QStringLiteral("pcm_s16le"),
+                         QStringLiteral("-af"), QStringLiteral("pan=stereo|c0=c%1|c1=c%2").arg(pair * 2).arg(pair * 2 + 1),
+                         QStringLiteral("-ar"), QStringLiteral("48000"),
+                         QStringLiteral("-f"), QStringLiteral("decklink"), relayDevice};
+    // the card output takes the mode's own raster: the picture, without the
+    // VBI frame's rows
+    if (vbiRows > 0) {
+        relayOut.insert(4, QStringLiteral("-vf"));
+        relayOut.insert(5, vbiCrop);
+    }
 
     // the scopes' feed: the card's picture at the mode's raster, 10-bit - the
     // preview then captures the card's native 10-bit 4:2:2 (as the relay
     // does) instead of 8-bit UYVY
-    const QStringList scopeOut = scopeFeedArguments(frameMode.width, frameMode.height, 10);
+    const QStringList scopeOut = scopeFeedArguments(frameMode.width, frameMode.height, 10, vbiCrop);
     QStringList scopeDeviceOptions = deviceOptions;
     if (const qsizetype format = scopeDeviceOptions.indexOf(QStringLiteral("uyvy422")); format >= 0) {
         scopeDeviceOptions[format] = QStringLiteral("yuv422p10");
@@ -1174,6 +1231,9 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
         }
         if (withScopes) {
             attempt.label += QStringLiteral(" + scopes");
+        }
+        if (vbiRows > 0) {
+            attempt.label += QStringLiteral(" + VBI frame");
         }
         attempt.arguments = inputHead;
         if (!detect && !mode.formatCode.isEmpty()) {
@@ -1409,11 +1469,20 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
                             && ffmpegHasDshowOption(QStringLiteral("allow_format_change"));
 #endif
     m_previewFollowsFormat = settings.followFormat;
+    // VBI pin mode (720x608 / 720x512): the whole frame, the VBI rows above
+    // the picture, or (UVC_VBI_PREVIEW false) the picture only
+    const bool showVbi = config.value(QStringLiteral("UVC_VBI_PREVIEW"), QStringLiteral("true")) == QStringLiteral("true");
     double aspect = 16.0 / 9.0;
     if (sourceWidth > 0 && sourceHeight > 0) {
         aspect = double(sourceWidth) / sourceHeight;
-        if (PlayoutConversion::isSdRaster(sourceWidth, sourceHeight)) {
+        const VideoModes::SdRaster sd = VideoModes::sdRaster(sourceWidth, sourceHeight);
+        if (sd.isValid()) {
+            // the display aspect is the picture's; VBI rows shown above it
+            // make the frame that much taller
             aspect = config.value(QStringLiteral("ASPECT_RATIO_CHOICE")).startsWith(QStringLiteral("16/9")) ? 16.0 / 9.0 : 4.0 / 3.0;
+            if (sd.hasVbi() && showVbi) {
+                aspect = aspect * sd.activeHeight / sourceHeight;
+            }
         }
     }
     int width = 0;
@@ -1435,6 +1504,9 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     QString picture = sourceWidth > 0
         ? QStringLiteral("scale=%1:%2:flags=fast_bilinear").arg(width).arg(height)
         : QStringLiteral("scale=%1:%2:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=%1:%2:(ow-iw)/2:(oh-ih)/2").arg(width).arg(height);
+    if (!showVbi) {
+        picture.prepend(VideoModes::vbiCropFilter() + QLatin1Char(','));
+    }
     // an SD raster (or one not yet known) can be interlaced: idet votes on
     // the field order frame by frame, into a file read once a second
     m_idetVotes.clear();
@@ -1514,7 +1586,7 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
             QSettings().setValue(uvcRasterKey(device), raster);
             emit inputStatus(QStringLiteral("streaming (%1, now %2x%3 - followed without a restart)").arg(label).arg(rasterWidth).arg(rasterHeight));
             // the scopes take the new standard's lines, levels and graticule
-            emit scopeSourceChanged(rasterWidth, rasterHeight);
+            emit scopeSourceChanged(rasterWidth, VideoModes::activeHeight(rasterWidth, rasterHeight));
         });
     }
     if (!scopeArguments.isEmpty()) {
@@ -1523,7 +1595,7 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
         FrameFeed* const feed = m_previewFeed;
         connect(m_previewFeed, &FrameFeed::sourceRaster, this, [this, feed](int rasterWidth, int rasterHeight) {
             if (feed == m_previewFeed) {
-                emit scopeSourceChanged(rasterWidth, rasterHeight);
+                emit scopeSourceChanged(rasterWidth, VideoModes::activeHeight(rasterWidth, rasterHeight));
             }
         });
     }
@@ -1987,6 +2059,7 @@ bool BackendController::stopVideoPreview() {
         stopFeed(m_previewFeed);
         emit inputStatus(QStringLiteral("stopped"));
     }
+    releaseVbiLinesIfIdle();
     return true;
 }
 
@@ -2017,7 +2090,7 @@ QString BackendController::uvcRasterKey(QString device) {
 // levels. The raster the device opened at last time can be the other
 // standard (seen 2026-12-09: PAL squeezed into 480 lines and read as NTSC
 // before this). An HD picture goes out halved, fixed for the run.
-QStringList BackendController::scopeFeedArguments(int sourceWidth, int sourceHeight, int bits) {
+QStringList BackendController::scopeFeedArguments(int sourceWidth, int sourceHeight, int bits, const QString& vbiCrop) {
     if (m_scopeUrl.isEmpty() || sourceWidth <= 0 || sourceHeight <= 0) {
         return {};
     }
@@ -2025,8 +2098,16 @@ QStringList BackendController::scopeFeedArguments(int sourceWidth, int sourceHei
     QString filter;
     int width = 720;
     int height = 576;
-    if (sourceHeight <= 576 && sourceWidth <= 1024) {
-        filter = QStringLiteral("framestep=2,scale=720:'min(ih\\,576)':flags=neighbor,pad=720:576:0:0,format=%1").arg(format);
+    // a VBI raster (720x608 / 720x512): the scopes take its picture, the VBI
+    // rows above it cropped off (also when the device switches to or from
+    // one while it runs), and the source is reported as that picture. A
+    // DeckLink VBI frame's crop comes from the caller (its NTSC frame is 26
+    // rows + 486)
+    const int pictureHeight = VideoModes::activeHeight(sourceWidth, sourceHeight);
+    if (pictureHeight <= 576 && sourceWidth <= 1024) {
+        filter = QStringLiteral("framestep=2,%1,scale=720:'min(ih\\,576)':flags=neighbor,pad=720:576:0:0,format=%2")
+                     .arg(vbiCrop.isEmpty() ? VideoModes::vbiCropFilter() : vbiCrop, format);
+        sourceHeight = pictureHeight;
     } else {
         width = (sourceWidth / 2) & ~1;   // 4:2:2: an even number of samples
         height = sourceHeight / 2;
@@ -2041,26 +2122,32 @@ QStringList BackendController::scopeFeedArguments(int sourceWidth, int sourceHei
             m_scopeUrl};
 }
 
-// "ffmpeg -h demuxer=dshow" lists the input's options, once per ffmpeg (an
-// older ffmpeg-ma without allow_format_change would refuse the whole command)
-bool BackendController::ffmpegHasDshowOption(const QString& option) const {
-    static QHash<QString, QString> helpByProgram;
+// "ffmpeg -h demuxer=<input>" lists the input's options, once per ffmpeg and
+// input (an older ffmpeg-ma without dshow's allow_format_change or
+// decklink's vbi_frame would refuse the whole command)
+bool BackendController::ffmpegHasDemuxerOption(const QString& demuxer, const QString& option) const {
+    static QHash<QString, QString> helpByProgram;   // key: program, newline, input
     const QString program = ffmpegPath();
-    if (!helpByProgram.contains(program)) {
+    const QString key = program + QLatin1Char('\n') + demuxer;
+    if (!helpByProgram.contains(key)) {
         QString help;
         QProcess process;
         Platform::prepareChild(&process);
         process.setProcessChannelMode(QProcess::MergedChannels);
-        process.start(program, {QStringLiteral("-hide_banner"), QStringLiteral("-h"), QStringLiteral("demuxer=dshow")});
+        process.start(program, {QStringLiteral("-hide_banner"), QStringLiteral("-h"), QStringLiteral("demuxer=") + demuxer});
         if (process.waitForStarted(5000) && process.waitForFinished(5000)) {
             help = QString::fromUtf8(process.readAll());
         } else {
             process.kill();
             process.waitForFinished(1000);
         }
-        helpByProgram.insert(program, help);
+        helpByProgram.insert(key, help);
     }
-    return helpByProgram.value(program).contains(QStringLiteral("-%1 ").arg(option));
+    return helpByProgram.value(key).contains(QStringLiteral("-%1 ").arg(option));
+}
+
+bool BackendController::ffmpegHasDshowOption(const QString& option) const {
+    return ffmpegHasDemuxerOption(QStringLiteral("dshow"), option);
 }
 
 QSize BackendController::uvcAutoRaster(const QString& device) const {
@@ -3371,4 +3458,64 @@ bool BackendController::stopTrackedProcess(const QString& pidFilePath, QString* 
     }
     QFile::remove(pidFilePath);
     return true;
+}
+
+// ---------------------------------------------------------------- VBI lines
+
+int BackendController::deckLinkVbiRows(const VrecordConfig& config, const QString& formatCode) const {
+    if (config.value(QStringLiteral("DECKLINK_VBI_FRAME")) != QStringLiteral("true")) {
+        return 0;
+    }
+    const int rows = VideoModes::deckLinkVbiRows(formatCode);
+    return rows > 0 && ffmpegHasDemuxerOption(QStringLiteral("decklink"), QStringLiteral("vbi_frame")) ? rows : 0;
+}
+
+// DECKLINK_VBI_LINE_1-3 ("Off" or 1-30): the VBI lines the card carries
+// into the captured picture (DeckLinkVbiLineHold). Kept while
+// the same lines on the same card are asked for again (preview -> record)
+void BackendController::holdVbiLines(const VrecordConfig& config) {
+    std::array<int, 3> wanted{{0, 0, 0}};
+    bool any = false;
+    for (int i = 0; i < 3; ++i) {
+        const int line = config.value(QStringLiteral("DECKLINK_VBI_LINE_%1").arg(i + 1)).toInt();   // "Off" -> 0
+        wanted[size_t(i)] = line >= 1 && line <= 30 ? line : 0;
+        any = any || wanted[size_t(i)] > 0;
+    }
+    const QString device = config.value(QStringLiteral("DECKLINK_INPUT_CHOICE")).trimmed();
+    if (!any || device.isEmpty()) {
+        if (m_vbiHold) {
+            m_vbiHold.reset();
+            emit vbiLinesStatus(QStringLiteral("VBI lines: off (the card's VBI line mapping is back as it was)"));
+        }
+        m_vbiRequested = wanted;
+        return;
+    }
+    if (m_vbiHold && m_vbiHold->deviceName() == device && m_vbiRequested == wanted) {
+        return;
+    }
+    m_vbiHold.reset();
+    m_vbiRequested = wanted;
+    QString error;
+    m_vbiHold = DeckLinkDiscovery::holdVbiLines(device, wanted, &error);
+    const auto text = [](const std::array<int, 3>& lines) {
+        QStringList parts;
+        for (int line : lines) {
+            parts << (line > 0 ? QString::number(line) : QStringLiteral("off"));
+        }
+        return parts.join(QStringLiteral(" / "));
+    };
+    if (m_vbiHold) {
+        emit vbiLinesStatus(QStringLiteral("VBI lines %1 carried into the picture on %2 (the card reads back %3)")
+                                .arg(text(wanted), device, text(m_vbiHold->lines())));
+    } else {
+        emit vbiLinesStatus(QStringLiteral("VBI lines %1 not set: %2").arg(text(wanted), error));
+    }
+}
+
+void BackendController::releaseVbiLinesIfIdle() {
+    if (!m_vbiHold || isShellRunning() || isVideoPreviewActive()) {
+        return;
+    }
+    m_vbiHold.reset();
+    emit vbiLinesStatus(QStringLiteral("VBI lines released (the card's VBI line mapping is back as it was)"));
 }
