@@ -117,8 +117,10 @@ fi
 # (build-windows-portable.sh: -Dajantv2_DIR=$B/aja/lib/cmake/ajantv2). AJA
 # builds it with MSVC only: vrecord's MinGW-w64 patch (Release/vendor/
 # libajantv2). No demos, tools, tests or driver (the Windows driver comes
-# from AJA's installer), no plugin loading (that needs mbedtls). Its
-# configure writes ntv2version.h into the source tree: unpacked fresh.
+# from AJA's installer), no plugin loading (that needs mbedtls). The patches
+# are applied on every platform (0002, CMake 4 on macOS, changes nothing
+# here). Its configure writes ntv2version.h into the source tree: unpacked
+# fresh.
 AJA_TAG=ntv2_18_0_0
 if [[ ! -f "$B/aja/lib/cmake/ajantv2/ajantv2Config.cmake" ]] ; then
     step "libajantv2 18.0.0"

@@ -180,10 +180,10 @@ AJA cards (Input Mode AJA, the AJA tab) are captured through `vrecord-aja`, a he
 | Platform | libajantv2 is built by | Notes |
 |---|---|---|
 | Windows | `Release/ci/windows-build-deps.sh`, into `$VRECORD_BUILD/aja/` | MinGW-w64 build fixes in `Release/vendor/libajantv2/0001-mingw-w64-build.patch`; static (`-DBUILD_SHARED_LIBS=OFF`), so `vrecord-aja.exe` loads only system DLLs. |
-| macOS | `Release/build-ffmpeg-macos.sh`, into `aja/` of its output folder | |
+| macOS | `Release/build-ffmpeg-macos.sh`, into `aja/` of its output folder | configures with CMake 4 through `Release/vendor/libajantv2/0002-macos-cmake-4-sdk.patch` (AJA's own fix from after 18.0.0: CMake 4 leaves `CMAKE_OSX_SYSROOT` empty) |
 | Linux | `Release/build-linux-deps.sh`, into `~/vrecord-build/linux-deps/aja/` | needs `libudev-dev` (the SDK lists udev among its link libraries) |
 
-Each deps script pins the release tarball by sha256 and checks the built version at the end. The SDK's demos, tools, tests and kernel driver are not built.
+Each deps script pins the release tarball by sha256, applies every patch in `Release/vendor/libajantv2/` (so all three build the same source; each patch changes only the platform it is for) and checks the built version at the end. The SDK's demos, tools, tests and kernel driver are not built.
 
 `vrecord-aja` is built with the Qt6 frontend: configure `qt6/` with `-Dajantv2_DIR=<aja>/lib/cmake/ajantv2` (the build scripts and CI do). A development build without the SDK simply has no `vrecord-aja` (CMake says so), and `-DVRECORD_AJA=OFF` leaves it out. The packages carry it beside the other tools: `bin\vrecord-aja.exe` (Windows), `Contents/MacOS/vrecord-aja` (macOS), `usr/bin/vrecord-aja` (Linux AppImage and `.deb`). The package scripts stop when it is missing. A development build finds it beside VrecordQt6 in `qt6/build` (on macOS beside `VrecordQt6.app`), for the AJA tab and the shell backend alike, so a checkout needs no PATH change for it.
 

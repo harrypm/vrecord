@@ -154,14 +154,15 @@ jobs:
       # ffmpeg-ma with AVFoundation (UVC devices) + DeckLink, self-contained
       # (MediaArea's static macOS build has no AVFoundation). Per architecture;
       # the universal package carries only the GTK app and keeps MediaArea's.
-      # Cached on the recipe: pinned sources, patch set, build script.
+      # Cached on the recipe: pinned sources, build script, and the patch sets
+      # (ffmpeg-ma's, and libajantv2's: its aja/ is in the same folder).
       - name: Restore ffmpeg-ma (macOS build)
         if: matrix.arch != 'universal'
         id: ffmpeg-cache
         uses: actions/cache/restore@v5
         with:
           path: ~/vrecord-build/ffmpeg-ma-macos
-          key: ffmpeg-ma-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ hashFiles('Release/build-ffmpeg-macos.sh', 'Release/vendor/ffmpeg-ma/**') }}
+          key: ffmpeg-ma-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ hashFiles('Release/build-ffmpeg-macos.sh', 'Release/vendor/ffmpeg-ma/**', 'Release/vendor/libajantv2/**') }}
 
       - name: Build ffmpeg-ma (macOS, AVFoundation + DeckLink)
         if: matrix.arch != 'universal' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
@@ -172,7 +173,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: ~/vrecord-build/ffmpeg-ma-macos
-          key: ffmpeg-ma-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ hashFiles('Release/build-ffmpeg-macos.sh', 'Release/vendor/ffmpeg-ma/**') }}
+          key: ffmpeg-ma-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ hashFiles('Release/build-ffmpeg-macos.sh', 'Release/vendor/ffmpeg-ma/**', 'Release/vendor/libajantv2/**') }}
 
       - name: Use the macOS ffmpeg-ma
         if: matrix.arch != 'universal'

@@ -1,0 +1,76 @@
+vrecord: build libajantv2 18.0.0 (ntv2_18_0_0) on macOS with CMake 4
+
+CMake 4.0 and later leave CMAKE_OSX_SYSROOT empty unless it is given or
+SDKROOT is set; CMake 3 filled in a versioned SDK path such as
+.../MacOSX15.4.sdk. 18.0.0's cmake/CMakeOptions.cmake reads the SDK version
+from that path's name, unquoted, so with CMake 4 its configure stops with
+"get_filename_component called with incorrect number of arguments"
+(cmake/CMakeOptions.cmake:54), as on GitHub's macos-15-intel image with
+Homebrew's CMake 4.5.1.
+
+AJA fixed this after 18.0.0 in two commits on its main branch, taken here
+unchanged (no release has them yet):
+
+- 5b35b0348613 "Add cmake guard": an empty or bare "macosx"
+  CMAKE_OSX_SYSROOT is set from `xcrun --sdk macosx --show-sdk-path`.
+- d9747b19a2b8 "cmake: Fix macOS SDK version detection": the SDK version
+  comes from `xcrun --show-sdk-version` (the path is usually the unversioned
+  MacOSX.sdk), with the name as the fallback.
+
+Only the Darwin block of cmake/CMakeOptions.cmake changes. Applied on every
+platform (patch -p1) by Release/build-ffmpeg-macos.sh,
+Release/ci/windows-build-deps.sh and Release/build-linux-deps.sh.
+
+diff --git a/cmake/CMakeOptions.cmake b/cmake/CMakeOptions.cmake
+index 0c7dab8..d5defed 100644
+--- a/cmake/CMakeOptions.cmake
++++ b/cmake/CMakeOptions.cmake
+@@ -50,12 +50,43 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+             set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS deployment version" FORCE)
+         endif()
+     endif()
++
+     # Get the macOS SDK version
+-    get_filename_component(MACOS_SDK_NAME ${CMAKE_OSX_SYSROOT} NAME_WLE)
+-    string(REPLACE "MacOSX" "" MACOS_SDK_VERSION ${MACOS_SDK_NAME})
+-    string(REPLACE "." ";" MACOS_SDK_VERSION_LIST ${MACOS_SDK_VERSION})
+-    list(GET MACOS_SDK_VERSION_LIST 0 MACOS_SDK_VERSION_MAJOR)
+-    list(GET MACOS_SDK_VERSION_LIST 1 MACOS_SDK_VERSION_MINOR)
++    # CMake >= 4.0 no longer auto-populates CMAKE_OSX_SYSROOT.
++    # Resolve a real SDK path here so get_filename_component()/list(GET)
++    # below doesn't fail on an empty or bare "macosx" value.
++    # See https://cmake.org/cmake/help/latest/variable/CMAKE_OSX_SYSROOT.html
++    if(NOT CMAKE_OSX_SYSROOT OR CMAKE_OSX_SYSROOT STREQUAL "macosx")
++        execute_process(
++            COMMAND xcrun --sdk macosx --show-sdk-path
++            OUTPUT_VARIABLE _aja_macos_sdk_path
++            OUTPUT_STRIP_TRAILING_WHITESPACE
++        )
++        set(CMAKE_OSX_SYSROOT "${_aja_macos_sdk_path}" CACHE STRING "macOS SDK" FORCE)
++    endif()
++    get_filename_component(MACOS_SDK_NAME "${CMAKE_OSX_SYSROOT}" NAME_WLE)
++
++    # The SDK path is usually the unversioned "MacOSX.sdk" (from xcrun, or as the
++    # real directory inside Xcode), so ask xcrun for the version instead of
++    # relying on the directory name. Fall back to the name, e.g. "MacOSX15.2.sdk".
++    execute_process(
++        COMMAND xcrun --sdk "${CMAKE_OSX_SYSROOT}" --show-sdk-version
++        OUTPUT_VARIABLE MACOS_SDK_VERSION
++        OUTPUT_STRIP_TRAILING_WHITESPACE
++        ERROR_QUIET
++    )
++    if(NOT MACOS_SDK_VERSION)
++        string(REPLACE "MacOSX" "" MACOS_SDK_VERSION "${MACOS_SDK_NAME}")
++    endif()
++    if(MACOS_SDK_VERSION MATCHES "^([0-9]+)(\\.([0-9]+))?")
++        set(MACOS_SDK_VERSION_MAJOR ${CMAKE_MATCH_1})
++        set(MACOS_SDK_VERSION_MINOR 0)
++        if(NOT "${CMAKE_MATCH_3}" STREQUAL "")
++            set(MACOS_SDK_VERSION_MINOR ${CMAKE_MATCH_3})
++        endif()
++    else()
++        message(WARNING "Unable to determine macOS SDK version from CMAKE_OSX_SYSROOT: ${CMAKE_OSX_SYSROOT}")
++    endif()
+     message(STATUS "CMAKE_OSX_SYSROOT: ${CMAKE_OSX_SYSROOT}")
+     message(STATUS "MACOS_SDK_NAME: ${MACOS_SDK_NAME}")
+     message(STATUS "MACOS_SDK_VERSION: ${MACOS_SDK_VERSION}")

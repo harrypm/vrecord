@@ -22,7 +22,10 @@ is under __MINGW32__ or is portable C++):
   plain const GUID (MinGW's ks.h has no DEFINE_GUIDSTRUCT / DEFINE_GUIDNAMED
   pair that works there).
 
-Applied by Release/ci/windows-build-deps.sh (patch -p1).
+Applied on every platform (patch -p1) by Release/ci/windows-build-deps.sh,
+Release/build-ffmpeg-macos.sh and Release/build-linux-deps.sh. Elsewhere
+it changes nothing: the MinGW parts compile out, and uintptr_t is unsigned
+long on 64-bit macOS and Linux.
 
 diff --git a/ajabase/common/options_popt.cpp b/ajabase/common/options_popt.cpp
 index 64dea7b..dd4c977 100644

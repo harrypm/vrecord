@@ -119,6 +119,9 @@ fi
 # or kernel driver (the AJA driver comes from AJA / the same source tree:
 # see BUILD.md), no plugin loading (that would need mbedtls). Its configure
 # writes ntv2version.h into the source tree: unpacked fresh for each build.
+# vrecord's patches (Release/vendor/libajantv2) are applied on every
+# platform: here neither changes the build (0001 is for MinGW, 0002 for the
+# macOS SDK setup), so all three build the same source.
 AJA_TAG=ntv2_18_0_0
 if [[ ! -f "$OUT/aja/lib/cmake/ajantv2/ajantv2Config.cmake" ]] ; then
     step "libajantv2 18.0.0"
@@ -126,6 +129,9 @@ if [[ ! -f "$OUT/aja/lib/cmake/ajantv2/ajantv2Config.cmake" ]] ; then
           46ea35f131ac795107d953d86de63fe3a490594b8abb109ad2d1efcb2eeaf1fa
     rm -rf "$WORK/libajantv2-${AJA_TAG}" "$WORK/libajantv2-build" "$OUT/aja"
     unpack "libajantv2-${AJA_TAG}.tar.gz"
+    for p in "$ROOT"/Release/vendor/libajantv2/*.patch ; do
+        (cd "$WORK/libajantv2-${AJA_TAG}" && patch -p1 -N -s -i "$p")
+    done
     logged libajantv2-configure cmake -S "$WORK/libajantv2-${AJA_TAG}" -B "$WORK/libajantv2-build" \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$OUT/aja" -DCMAKE_INSTALL_LIBDIR=lib \
         -DAJANTV2_DISABLE_DEMOS=ON -DAJANTV2_DISABLE_DRIVER=ON -DAJANTV2_DISABLE_TESTS=ON \

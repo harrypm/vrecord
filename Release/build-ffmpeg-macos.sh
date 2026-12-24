@@ -201,12 +201,20 @@ done
 # $OUT/aja/lib/cmake/ajantv2). No demos, tools, tests or driver (the macOS
 # driver comes from AJA's installer), no plugin loading (that needs mbedtls).
 # Its configure writes ntv2version.h into the source tree: unpacked fresh.
+# vrecord's patches (Release/vendor/libajantv2, applied on every platform):
+# 0002 lets its configure run with CMake 4, which leaves CMAKE_OSX_SYSROOT
+# empty (AJA's own fix from after 18.0.0); 0001 changes only MinGW builds.
 AJA_TAG=ntv2_18_0_0
 step "libajantv2 18.0.0 (static)"
 fetch "https://github.com/aja-video/libajantv2/archive/refs/tags/${AJA_TAG}.tar.gz" "libajantv2-${AJA_TAG}.tar.gz" \
       46ea35f131ac795107d953d86de63fe3a490594b8abb109ad2d1efcb2eeaf1fa
 rm -rf "$WORK/libajantv2-${AJA_TAG}" "$WORK/libajantv2-build" "$OUT/aja"
 tar -xzf "$DL/libajantv2-${AJA_TAG}.tar.gz" -C "$WORK"
+for p in "$ROOT"/Release/vendor/libajantv2/*.patch ; do
+    (cd "$WORK/libajantv2-${AJA_TAG}" && patch -p1 -N -s -i "$p")
+done
+# the configure's log is shown only when it fails: name the CMake and SDK here
+echo "libajantv2 with $(cmake --version 2>&1 | sed -n 1p), SDK $(xcrun --sdk macosx --show-sdk-path 2> /dev/null) ($(xcrun --sdk macosx --show-sdk-version 2> /dev/null))"
 AJA_LOG="$WORK/libajantv2.log"
 {
     cmake -S "$WORK/libajantv2-${AJA_TAG}" -B "$WORK/libajantv2-build" -DCMAKE_BUILD_TYPE=Release \
