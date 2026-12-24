@@ -45,6 +45,8 @@ public:
     // session (the command line's --test-signal passes -s: the shell's
     // built-in test signal instead of a capture device)
     static void setSessionArguments(const QStringList& arguments);
+    // sessions record the test signal (-s among the session arguments)
+    static bool sessionTestSignal();
     // the session log's file name: test and scratch runs keep their own, so
     // they never overwrite the log of the user's last session
     static void setSessionLogName(const QString& name);

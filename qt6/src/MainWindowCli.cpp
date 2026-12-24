@@ -124,6 +124,21 @@ QString expectedVideoCodec(const QString& choice, const QString& bitDepth) {
     return QString();
 }
 
+// the master's picture from a card, a UVC device or the test signal: 4:2:2,
+// at the chosen bit depth. The test signal records 10-bit at either depth
+// (vrecord's -pix_fmt:v:0 yuv422p10le) unless the codec sets its own format.
+// Empty: not checked (the lossy codecs and JPEG2000 / ProRes pick their own)
+QStringList expectedPixelFormats(const QString& choice, const QString& bitDepth, bool testSignal) {
+    if (choice != QLatin1String("FFV1 version 3") && choice != QLatin1String("HuffYUV") && choice != QLatin1String("Uncompressed Video")) {
+        return {};
+    }
+    const QString eightBit = choice == QLatin1String("Uncompressed Video") ? QStringLiteral("uyvy422") : QStringLiteral("yuv422p");
+    if (testSignal) {
+        return {eightBit, QStringLiteral("yuv422p10le")};
+    }
+    return {bitDepth == QLatin1String("8 bit") ? eightBit : QStringLiteral("yuv422p10le")};
+}
+
 QString expectedAudioCodec(const QString& choice, const QString& bitDepth) {
     if (choice == QLatin1String("24-bit PCM")) {
         return bitDepth == QLatin1String("16-bit") ? QStringLiteral("pcm_s16le") : QStringLiteral("pcm_s24le");
@@ -148,6 +163,7 @@ struct ProbeResult {
     QString format;
     double duration = 0;
     QStringList videoCodecs;
+    QString pixelFormat;   // the first video stream's
     QStringList audioCodecs;
     int sampleRate = 0;   // the first audio stream's
     int channels = 0;
@@ -173,6 +189,9 @@ ProbeResult probe(const QString& ffprobe, const QString& file) {
         const QString type = stream.value(QStringLiteral("codec_type")).toString();
         const QString codec = stream.value(QStringLiteral("codec_name")).toString();
         if (type == QLatin1String("video") && !stream.value(QStringLiteral("disposition")).toObject().value(QStringLiteral("attached_pic")).toInt()) {
+            if (result.videoCodecs.isEmpty()) {
+                result.pixelFormat = stream.value(QStringLiteral("pix_fmt")).toString();
+            }
             result.videoCodecs << codec;
         } else if (type == QLatin1String("audio")) {
             if (result.audioCodecs.isEmpty()) {
@@ -762,6 +781,19 @@ int MainWindow::cliSession(const QString& action, double seconds, QJsonObject* s
                 } else {
                     checks.add(QStringLiteral("video %1").arg(before.value(QStringLiteral("VIDEO_CODEC_CHOICE"))),
                                probed.videoCodecs.value(0) == wantVideo, probed.videoCodecs.join(QStringLiteral(",")));
+                    // 4:2:2 as the card gives it: an 8-bit master once came
+                    // out 4:2:0 when the access MP4's yuv420p won ffmpeg's
+                    // format negotiation for the whole split
+                    const QString inputChoice = before.value(QStringLiteral("DEVICE_INPUT_CHOICE"));
+                    const bool testSignal = BackendController::sessionTestSignal();
+                    const QString bitDepth = before.value(QStringLiteral("VIDEO_BIT_DEPTH_CHOICE"));
+                    const QStringList wantPixel = expectedPixelFormats(before.value(QStringLiteral("VIDEO_CODEC_CHOICE")), bitDepth, testSignal);
+                    if (!wantPixel.isEmpty() && (testSignal || inputChoice == QLatin1String("0") || inputChoice == QLatin1String("3")
+                                                 || inputChoice == QLatin1String("4"))) {
+                        checks.add(testSignal ? QStringLiteral("picture 4:2:2") : QStringLiteral("picture 4:2:2, %1").arg(bitDepth),
+                                   wantPixel.contains(probed.pixelFormat), probed.pixelFormat);
+                    }
+                    step->insert(QStringLiteral("probedPixelFormat"), probed.pixelFormat);
                 }
                 const QString wantAudio = expectedAudioCodec(before.value(QStringLiteral("AUDIO_CODEC_CHOICE")),
                                                              before.value(QStringLiteral("AUDIO_BIT_DEPTH_CHOICE")));

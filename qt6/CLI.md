@@ -90,6 +90,7 @@ After `record`, the step passes only when all of these hold:
 
 - the backend exited with status 0;
 - the file exists, in the container chosen, with the chosen video codec (v210 or 8-bit uncompressed by bit depth) and audio codec (24- or 16-bit PCM by bit depth);
+- an FFV1, HuffYUV or uncompressed recording from a card, a UVC device or the test signal is 4:2:2 at the chosen bit depth (the test signal records 10-bit FFV1 at either depth);
 - its duration is within one second of the recording time;
 - the whole file decodes without an error;
 - the side files that were chosen exist: the access MP4 (which also has to decode), the framemd5 and the QCTools report;

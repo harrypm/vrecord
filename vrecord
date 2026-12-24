@@ -1176,6 +1176,15 @@ _aja_review_options(){
             ;;
     esac
     _set_some_params
+    # the card's 4:2:2 up to the split: without a format here the access
+    # MP4's yuv420p (and NTSC's planar-only readeia608) won ffmpeg's format
+    # negotiation for every branch of the split. An 8-bit FFV1 master came
+    # out 4:2:0, an 8-bit uncompressed one uyvy422 with 4:2:0 colour
+    if [[ "${PIXEL_FORMAT}" = "yuv422p10" ]] ; then
+        RECORDINGFILTER+=",format=yuv422p10le"
+    else
+        RECORDINGFILTER+=",format=yuv422p"
+    fi
     RECORDINGFILTER+=",setparams=range=${SET_RANGE}:color_primaries=${SET_COLOR_PRIMARIES}:color_trc=${SET_COLOR_TRC}:colorspace=${SET_COLORSPACE}:field_mode=${SET_FIELD_MODE}"
     _review_option -d "4/3" "ASPECT_RATIO_CHOICE" "${ASPECT_RATIO_OPTIONS[@]}"
     _review_option -n -d "10/11" "NTSC_43_SAR_CHOICE"  "${NTSC_43_SAR_OPTIONS[@]}"
@@ -4611,6 +4620,15 @@ _review_all_options(){
         _review_option "AUDIO_MAPPING_CHOICE" "${CHANNEL_MAPPING_OPTIONS[@]}"
         _review_option "STANDARD_CHOICE" "${STANDARD_OPTIONS[@]}"
         _set_some_params
+        # the card's 4:2:2 up to the split: without a format here the access
+        # MP4's yuv420p (and NTSC's planar-only readeia608) won ffmpeg's format
+        # negotiation for every branch of the split. An 8-bit FFV1 master came
+        # out 4:2:0, an 8-bit uncompressed one uyvy422 with 4:2:0 colour
+        if [[ "${PIXEL_FORMAT}" = "yuv422p10" ]] ; then
+            RECORDINGFILTER+=",format=yuv422p10le"
+        else
+            RECORDINGFILTER+=",format=yuv422p"
+        fi
         RECORDINGFILTER+=",setparams=range=${SET_RANGE}:color_primaries=${SET_COLOR_PRIMARIES}:color_trc=${SET_COLOR_TRC}:colorspace=${SET_COLORSPACE}:field_mode=${SET_FIELD_MODE}"
         _review_option -d "4/3" "ASPECT_RATIO_CHOICE" "${ASPECT_RATIO_OPTIONS[@]}"
         _review_option -n -d "10/11" "NTSC_43_SAR_CHOICE"  "${NTSC_43_SAR_OPTIONS[@]}"

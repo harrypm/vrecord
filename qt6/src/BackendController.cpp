@@ -718,6 +718,10 @@ void BackendController::setSessionArguments(const QStringList& arguments) {
     s_sessionArguments = arguments;
 }
 
+bool BackendController::sessionTestSignal() {
+    return s_sessionArguments.contains(QStringLiteral("-s"));
+}
+
 void BackendController::setSessionLogName(const QString& name) {
     s_sessionLogName = name;
 }
