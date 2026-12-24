@@ -42,8 +42,11 @@ jobs:
         include: ${{ fromJSON(inputs.all_arches && '[{"arch":"x86_64","runner":"macos-15-intel"},{"arch":"arm64","runner":"macos-15"},{"arch":"universal","runner":"macos-15"}]' || '[{"arch":"x86_64","runner":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.runner }}
     # a stuck step must not hold a runner for the 6-hour default (a hanging
-    # ffplay-ma check once did); a full build takes about 40 minutes
-    timeout-minutes: 120
+    # ffplay-ma check once did). A full build takes about 20 minutes on the
+    # Forgejo Mac. On GitHub's macos-15-intel Homebrew builds most formulae
+    # from source (Tier 3, no Intel bottles: cmake 27 min, python@3.15 11 min,
+    # openssl@4 7 min in run 51139102570), so the job gets 150
+    timeout-minutes: 150
     env:
       ARCH: ${{ matrix.arch }}
     steps:
@@ -61,27 +64,43 @@ jobs:
           if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "$(brew --prefix)" = /usr/local ] ; then
             find /usr/local/bin -maxdepth 1 -type l -lname '*Library/Frameworks/Python.framework*' -print -delete || true
           fi
-          brew install --overwrite bison flex texinfo libxml2 libxslt automake autoconf
+          FORMULAE="bison flex texinfo libxml2 libxslt automake autoconf"
           # cmake + ninja for the Qt6 frontend: the image's own when it has
           # them. Homebrew moved Intel macOS to Tier 3 (2026-09) and stopped
           # building Intel bottles, so on macos-15-intel `brew install cmake`
-          # upgraded the image's cmake from source (27 min, run 51139102570)
+          # upgraded the image's cmake from source (27 min, run 51139102570).
+          # (brew still upgrades an outdated cmake when a formula it builds
+          # from source needs it: sdl3, brotli and zstd do, with no Intel bottle)
           if [ "$ARCH" != universal ] ; then
-            command -v cmake > /dev/null || brew install cmake
-            command -v ninja > /dev/null || brew install ninja
+            command -v cmake > /dev/null || FORMULAE="$FORMULAE cmake"
+            command -v ninja > /dev/null || FORMULAE="$FORMULAE ninja"
           fi
           # the Qt6 frontend's Qt: Homebrew's qtbase on arm64 (bottled);
           # x86_64 gets Qt's own prebuilt Qt in the next steps, because
           # qtbase 6.12.1 and its dependencies have no Intel bottle and built
           # from source for 67 min, which pushed the job past its 120-minute
           # limit (run 51139102570)
-          if [ "$ARCH" = arm64 ] ; then brew install --overwrite qtbase ; fi
+          if [ "$ARCH" = arm64 ] ; then FORMULAE="$FORMULAE qtbase" ; fi
           # vrecord's own ffmpeg-ma (Release/build-ffmpeg-macos.sh): its build
           # tools + the libraries it bundles
           if [ "$ARCH" != universal ] ; then
-            # (no cmake here: ensured above, and naming it upgrades it from source on Intel)
-            brew install pkg-config nasm meson sdl2 sdl3 freetype fribidi x264 openh264 opus dylibbundler
+            FORMULAE="$FORMULAE pkg-config nasm meson sdl2 sdl3 freetype fribidi x264 openh264 opus dylibbundler"
           fi
+          # One brew install for all of it, with --overwrite. The warnings it
+          # leaves on the run are expected:
+          # - "You are using macOS on Intel x86_64. We do not provide support
+          #   for this platform": Homebrew's Tier 3 notice, raised once per
+          #   brew install that installs or upgrades anything on Intel (on the
+          #   Forgejo Mac only when a formula was upgraded). One call keeps it
+          #   to one. Running brew without GITHUB_ACTIONS, as the Linux job
+          #   does, would make it a plain log line, and every other brew
+          #   warning with it (a deprecated formula, say).
+          # - "These files were overwritten during the `brew link` step" on
+          #   GitHub's image: meson brings python@3.15 and with it openssl@4,
+          #   which brew builds on Intel and links over the image's python3
+          #   and openssl files. Without --overwrite that link fails, and with it
+          #   the install (run 51139102570 linked them with --overwrite).
+          brew install --overwrite $FORMULAE
 
       # Qt 6.12.1 for the x86_64 frontend from Qt's own binaries (aqtinstall),
       # the version Homebrew's qtbase had reached. Qt ships them universal;
