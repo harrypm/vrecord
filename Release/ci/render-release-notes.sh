@@ -8,9 +8,10 @@
 set -euo pipefail
 NOTES="${1:?notes file}" ; TAG="${2:?tag}" ; REPO="${3:?owner/repo}" ; shift 3
 
-# screenshot-01-video-preview.png -> Video Preview (DV, DeckLink spelled right)
+# screenshot-01-video-preview.png -> Video Preview (DV, DeckLink spelled right);
+# the README's pictures carry no number: screenshot-relay.png -> Relay
 title_of() {
-    basename "$1" | sed -E 's/^screenshot-[0-9]+-//; s/\.png$//; s/-/ /g' \
+    basename "$1" | sed -E 's/^screenshot-([0-9]+-)?//; s/\.png$//; s/-/ /g' \
         | awk '{ for (i = 1; i <= NF; i++) $i = toupper(substr($i, 1, 1)) substr($i, 2); print }' \
         | sed -E 's/\bDv\b/DV/g; s/Decklink/DeckLink/g'
 }
@@ -29,7 +30,7 @@ gallery() {
     [[ $# -gt 0 ]] || return 0
     echo "## Screenshots"
     echo
-    echo "The Qt6 GUI on Windows with default settings, its test signal running (looped back to the input). Click any image for full size."
+    echo "The Qt6 GUI on Windows with default settings, its test signal running (looped back to the input). Device Preview and Relay show the Video Preview page with a DeckLink input instead, as in the README. Click any image for full size."
     echo
     local files=("$@") i left right
     for (( i = 0; i < ${#files[@]}; i += 2 )) ; do
