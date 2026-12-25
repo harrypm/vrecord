@@ -56,6 +56,8 @@ public:
     QString feedUrl() const;      // for the preview command (empty: none)
     void expect(int width, int height, int sourceWidth, int sourceHeight, int bits);
     void setSource(int sourceWidth, int sourceHeight);
+    // an SD picture's display aspect (4:3 / 16:9), for the picker's Video
+    void setDisplayAspect(double aspect);
     void inject(const Scopes::Frame& frame);
     bool currentFrame(Scopes::Frame* out) const;
     quint64 framesReceived() const;
@@ -95,6 +97,7 @@ private:
     int m_width = 0;
     int m_height = 0;
     int m_lines = 625;
+    double m_displayAspect = 4.0 / 3.0;
     static int linesFor(int sourceHeight);
     QString m_status;
 };

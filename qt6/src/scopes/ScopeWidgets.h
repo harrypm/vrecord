@@ -2,14 +2,16 @@
  * VrecordQt6 scopes - the widgets, laid out as MISRC GUI's panels:
  *
  *  ScopeView        the scope image, or "Popped out - click to return"
- *  ScopeSlot        one scope: the picker (Waveform monitor / Vectorscope /
- *                   RGB parade), that scope's controls (tbc-analyse's), the
- *                   pop-out button and the view; settings kept per slot
+ *  ScopeSlot        one place: the picker (Waveform monitor / Vectorscope /
+ *                   RGB parade / Video, the picture itself), that choice's
+ *                   controls (tbc-analyse's for the scopes), the pop-out
+ *                   button and the view; settings kept per slot
  *  ScopeSlotHost    the place a slot lives: pops it out into its own window
  *                   (opened over the slot, movable to any screen, F11 full
  *                   screen) and takes it back when that window closes
  *  ScopeGroupWindow MISRC's Quad: one window, Single / Split / Quad, a slot
- *                   (with its own picker) in each place
+ *                   (with its own picker) in each place; the four start as
+ *                   waveform monitor, vectorscope, RGB parade and Video
  *  ScopeDock        the Scopes tab under the input preview: a slot, the
  *                   group window button and the feed switch
  *
@@ -171,6 +173,8 @@ signals:
     void scopesEnabledChanged(bool on);
 
 private:
+    static void migrateGroupDefaults();
+
     ScopeHub* m_hub;
     QCheckBox* m_enable = nullptr;
     QPushButton* m_groupButton = nullptr;

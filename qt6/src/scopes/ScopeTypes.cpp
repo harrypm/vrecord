@@ -56,6 +56,8 @@ QString typeName(Type type) {
         return QStringLiteral("Vectorscope");
     case Type::RgbParade:
         return QStringLiteral("RGB parade");
+    case Type::Video:
+        return QStringLiteral("Video");
     }
     return QString();
 }
@@ -68,6 +70,8 @@ QString typeKey(Type type) {
         return QStringLiteral("vectorscope");
     case Type::RgbParade:
         return QStringLiteral("parade");
+    case Type::Video:
+        return QStringLiteral("video");
     }
     return QString();
 }
@@ -80,6 +84,19 @@ bool typeFromKey(const QString& key, Type* type) {
         }
     }
     return false;
+}
+
+Type groupDefaultType(int place) {
+    switch (place) {
+    case 2:
+        return Type::Vectorscope;
+    case 3:
+        return Type::RgbParade;
+    case 4:
+        return Type::Video;
+    default:
+        return Type::Waveform;
+    }
 }
 
 QStringList typeNames() {
@@ -109,6 +126,7 @@ void Settings::load(const QString& group) {
     paradeChannel = std::clamp(s.value(QStringLiteral("paradeChannel"), paradeChannel).toInt(), 0, 4);
     parade10bit = s.value(QStringLiteral("parade10bit"), parade10bit).toBool();
     paradeFullArea = s.value(QStringLiteral("paradeFullArea"), paradeFullArea).toBool();
+    videoField = std::clamp(s.value(QStringLiteral("videoField"), videoField).toInt(), 0, 2);
     s.endGroup();
 }
 
@@ -120,7 +138,7 @@ struct Choice {
 };
 const QList<Choice>& choices() {
     static const QList<Choice> list{
-        {"type", {QStringLiteral("waveform"), QStringLiteral("vectorscope"), QStringLiteral("parade")}},
+        {"type", {QStringLiteral("waveform"), QStringLiteral("vectorscope"), QStringLiteral("parade"), QStringLiteral("video")}},
         {"wfmRange", {QStringLiteral("active"), QStringLiteral("whole")}},
         {"wfmUnits", {QStringLiteral("ire"), QStringLiteral("mv")}},
         {"vecGraticule", {QStringLiteral("none"), QStringLiteral("75"), QStringLiteral("100"), QStringLiteral("both")}},
@@ -130,6 +148,7 @@ const QList<Choice>& choices() {
         {"paradeChannel", {QStringLiteral("rgb"), QStringLiteral("r"), QStringLiteral("g"), QStringLiteral("b"), QStringLiteral("w")}},
         {"paradeRange", {QStringLiteral("8"), QStringLiteral("10")}},
         {"paradeArea", {QStringLiteral("active"), QStringLiteral("full")}},
+        {"videoField", {QStringLiteral("all"), QStringLiteral("1"), QStringLiteral("2")}},
     };
     return list;
 }
@@ -172,7 +191,8 @@ QStringList Settings::describe() const {
             QStringLiteral("vecIntensity=%1  (1 - 10)").arg(vecIntensity),
             choice("paradeChannel", paradeChannel),
             choice("paradeRange", parade10bit ? 1 : 0),
-            choice("paradeArea", paradeFullArea ? 1 : 0)};
+            choice("paradeArea", paradeFullArea ? 1 : 0),
+            choice("videoField", videoField)};
 }
 
 bool Settings::set(const QString& name, const QString& value, QString* error) {
@@ -205,6 +225,7 @@ bool Settings::set(const QString& name, const QString& value, QString* error) {
         else if (key == QStringLiteral("paradeChannel")) paradeChannel = index;
         else if (key == QStringLiteral("paradeRange")) parade10bit = index == 1;
         else if (key == QStringLiteral("paradeArea")) paradeFullArea = index == 1;
+        else if (key == QStringLiteral("videoField")) videoField = index;
         return true;
     }
     bool on = false;
@@ -262,6 +283,7 @@ void Settings::save(const QString& group) const {
     s.setValue(QStringLiteral("paradeChannel"), paradeChannel);
     s.setValue(QStringLiteral("parade10bit"), parade10bit);
     s.setValue(QStringLiteral("paradeFullArea"), paradeFullArea);
+    s.setValue(QStringLiteral("videoField"), videoField);
     s.endGroup();
 }
 

@@ -3020,6 +3020,7 @@ bool BackendController::renderTestSignalStill(const VrecordConfig& config, TestS
     scope.height = scopeHeight;
     scope.lines = mode.height == 576 ? 625 : (sd ? 525 : 0);
     scope.sourceWidth = mode.width;
+    scope.displayAspect = sd ? aspect : 0.0;
     const size_t lumaSamples = size_t(scopeWidth) * size_t(scopeHeight);
     const size_t chromaSamples = size_t(scopeWidth / 2) * size_t(scopeHeight);
     scope.y.resize(lumaSamples);
@@ -3055,7 +3056,9 @@ bool BackendController::renderTestSignalStill(const VrecordConfig& config, TestS
     still->peakDb = peak;
     still->rmsDb = rms;
     still->outputCaption = QStringLiteral("test signal: %1, %2").arg(pattern, describeMode(mode.formatCode));
-    still->inputCaption = QStringLiteral("format %1").arg(mode.formatCode);
+    // a DeckLink input locked to this mode: the card's detected mode, as the
+    // live preview's caption names it
+    still->inputCaption = describeMode(mode.formatCode);
     return true;
 }
 

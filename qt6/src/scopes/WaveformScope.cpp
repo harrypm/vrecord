@@ -24,6 +24,9 @@
  *  - Range: Active video (the 704 / 1904 active samples) or Whole line
  *  - drawn into a QImage of the size shown (paintEvent -> render), off the
  *    GUI thread; the count buffer is one flat vector
+ *  - a level label that would overprint the one below it (NTSC Blanking and
+ *    Black, 7.5 IRE apart, in a short scope) goes to the right edge, or is
+ *    left out when both sides are taken; its line is always drawn
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -42,6 +45,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 
@@ -466,6 +470,12 @@ void WaveformMonitorRenderer::drawLevelMarkers(QPainter& painter, const QRect& p
         {cvbs_peak_10_, "Peak", Qt::DashLine, 0.55},
     };
 
+    // the labels go up the plot with the levels: one too close above the
+    // last on the left goes to the right edge, or is left out
+    const QFontMetrics metrics = painter.fontMetrics();
+    const int textHeight = metrics.height();
+    int leftBaseline = std::numeric_limits<int>::max();
+    int rightBaseline = std::numeric_limits<int>::max();
     for (const auto& lv : levels) {
         if (lv.raw10 < 0) continue;
 
@@ -483,8 +493,16 @@ void WaveformMonitorRenderer::drawLevelMarkers(QPainter& painter, const QRect& p
         painter.drawLine(pa.left(), py, pa.right(), py);
 
         const std::string amp = tbc::amp::format_amplitude(lv.raw10, blanking, white, sys, amplitude_unit_);
+        const QString label = QString::fromStdString(std::string(lv.name) + " (" + amp + ")");
+        const int baseline = py - 3;
         painter.setPen(lc);
-        painter.drawText(pa.left() + 5, py - 3, QString::fromStdString(std::string(lv.name) + " (" + amp + ")"));
+        if (leftBaseline - baseline >= textHeight) {
+            painter.drawText(pa.left() + 5, baseline, label);
+            leftBaseline = baseline;
+        } else if (rightBaseline - baseline >= textHeight) {
+            painter.drawText(pa.right() - 5 - metrics.horizontalAdvance(label), baseline, label);
+            rightBaseline = baseline;
+        }
     }
 }
 

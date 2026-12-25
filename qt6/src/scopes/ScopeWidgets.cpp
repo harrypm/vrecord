@@ -145,7 +145,7 @@ ScopeSlot::ScopeSlot(ScopeHub* hub, const QString& id, Scopes::Type defaultType,
     m_picker = new QComboBox(this);
     m_picker->addItems(Scopes::typeNames());
     m_picker->setCurrentIndex(int(m_settings.type));
-    m_picker->setToolTip(QStringLiteral("The scope shown here"));
+    m_picker->setToolTip(QStringLiteral("What this place shows: a scope, or the picture itself (Video)"));
     header->addWidget(m_picker);
 
     m_options = new QWidget(this);
@@ -158,7 +158,7 @@ ScopeSlot::ScopeSlot(ScopeHub* hub, const QString& id, Scopes::Type defaultType,
     m_popButton = new QToolButton(this);
     m_popButton->setIcon(style()->standardIcon(QStyle::SP_TitleBarMaxButton));
     m_popButton->setFixedSize(28, 24);
-    m_popButton->setToolTip(QStringLiteral("Pop out: this scope in its own window (move it to any screen, F11 full screen)"));
+    m_popButton->setToolTip(QStringLiteral("Pop out: in its own window (move it to any screen, F11 full screen)"));
     header->addWidget(m_popButton);
     layout->addLayout(header);
 
@@ -203,8 +203,8 @@ void ScopeSlot::applySettings(const Scopes::Settings& settings) {
 void ScopeSlot::setPoppedOut(bool popped) {
     m_popped = popped;
     m_popButton->setIcon(style()->standardIcon(popped ? QStyle::SP_TitleBarNormalButton : QStyle::SP_TitleBarMaxButton));
-    m_popButton->setToolTip(popped ? QStringLiteral("Return: put this scope back where it came from")
-                                   : QStringLiteral("Pop out: this scope in its own window (move it to any screen, F11 full screen)"));
+    m_popButton->setToolTip(popped ? QStringLiteral("Return: put it back where it came from")
+                                   : QStringLiteral("Pop out: in its own window (move it to any screen, F11 full screen)"));
 }
 
 void ScopeSlot::changed() {
@@ -337,6 +337,14 @@ void ScopeSlot::buildOptions() {
                                               QStringLiteral("Active: the active picture samples; Full: every sample"),
                                               [this](int i) { m_settings.paradeFullArea = i == 1; changed(); }));
         break;
+    case Scopes::Type::Video:
+        m_optionsLayout->addWidget(makeChoice(p, QStringLiteral("Field"), {QStringLiteral("All"), QStringLiteral("Field 1"), QStringLiteral("Field 2")},
+                                              m_settings.videoField,
+                                              QStringLiteral("All: the whole frame.\n"
+                                                             "Field 1 / Field 2: only that field's lines, each shown twice. A fault in one field, "
+                                                             "such as one dirty video head, stands out."),
+                                              [this](int i) { m_settings.videoField = i; changed(); }));
+        break;
     }
     m_optionsLayout->addStretch(1);
 }
@@ -465,7 +473,7 @@ ScopeGroupWindow::ScopeGroupWindow(ScopeHub* hub) : QWidget(nullptr, Qt::Window)
     header->addWidget(new QLabel(QStringLiteral("Layout"), this));
     m_layoutCombo = new QComboBox(this);
     m_layoutCombo->addItems({QStringLiteral("Single"), QStringLiteral("Split"), QStringLiteral("Quad")});
-    m_layoutCombo->setToolTip(QStringLiteral("Single: one scope. Split: two side by side. Quad: four, 2 x 2."));
+    m_layoutCombo->setToolTip(QStringLiteral("Single: one place. Split: two side by side. Quad: four, 2 x 2. Each place has its own picker."));
     header->addWidget(m_layoutCombo);
     header->addStretch(1);
     header->addWidget(new QLabel(QStringLiteral("F11: full screen"), this));
@@ -475,11 +483,9 @@ ScopeGroupWindow::ScopeGroupWindow(ScopeHub* hub) : QWidget(nullptr, Qt::Window)
     layout->addLayout(m_grid, 1);
 
     // MISRC GUI's Quad: each place has its own picker; new places start as
-    // the three scopes and a second waveform monitor
-    const Scopes::Type defaults[4] = {Scopes::Type::Waveform, Scopes::Type::Vectorscope, Scopes::Type::RgbParade,
-                                      Scopes::Type::Waveform};
+    // the three scopes and the picture (Scopes::groupDefaultType)
     for (int i = 0; i < 4; ++i) {
-        m_hosts.push_back(new ScopeSlotHost(hub, QStringLiteral("group%1").arg(i + 1), defaults[i], this));
+        m_hosts.push_back(new ScopeSlotHost(hub, QStringLiteral("group%1").arg(i + 1), Scopes::groupDefaultType(i + 1), this));
     }
 
     QSettings settings;
@@ -548,6 +554,7 @@ void ScopeGroupWindow::closeEvent(QCloseEvent* event) {
 // ------------------------------------------------------------------ ScopeDock
 
 ScopeDock::ScopeDock(ScopeHub* hub, QWidget* parent) : QWidget(parent), m_hub(hub) {
+    migrateGroupDefaults();
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(4);
@@ -560,7 +567,7 @@ ScopeDock::ScopeDock(ScopeHub* hub, QWidget* parent) : QWidget(parent), m_hub(hu
     top->addWidget(m_enable);
     m_groupButton = new QPushButton(QStringLiteral("Group window"), this);
     m_groupButton->setProperty("cliAction", QStringLiteral("scope-settings"));
-    m_groupButton->setToolTip(QStringLiteral("All scopes in one window: Single, Split or Quad, a picker in each place (F11 full screen)"));
+    m_groupButton->setToolTip(QStringLiteral("The scopes and the picture in one window: Single, Split or Quad, a picker in each place (F11 full screen)"));
     top->addWidget(m_groupButton);
     m_status = new QLabel(hub->status(), this);
     m_status->setStyleSheet(QStringLiteral("color: palette(mid);"));
@@ -576,6 +583,30 @@ ScopeDock::ScopeDock(ScopeHub* hub, QWidget* parent) : QWidget(parent), m_hub(hu
         QSettings().setValue(QStringLiteral("scopes/enabled"), on);
         emit scopesEnabledChanged(on);
     });
+}
+
+// Before the picker had Video, the group window's fourth place started as a
+// second waveform monitor. Once, a saved fourth place that is still a
+// waveform monitor while another place shows one too becomes the picture
+// (its waveform settings stay saved for the picker).
+void ScopeDock::migrateGroupDefaults() {
+    QSettings settings;
+    const QString done = QStringLiteral("scopes/group/videoPlace");
+    if (settings.value(done, false).toBool()) {
+        return;
+    }
+    settings.setValue(done, true);
+    const QString fourth = QStringLiteral("scopes/group4/type");
+    if (!settings.contains(fourth) || settings.value(fourth).toInt() != int(Scopes::Type::Waveform)) {
+        return;
+    }
+    for (int place = 1; place <= 3; ++place) {
+        const int type = settings.value(QStringLiteral("scopes/group%1/type").arg(place), int(Scopes::groupDefaultType(place))).toInt();
+        if (type == int(Scopes::Type::Waveform)) {
+            settings.setValue(fourth, int(Scopes::Type::Video));
+            return;
+        }
+    }
 }
 
 ScopeDock::~ScopeDock() {

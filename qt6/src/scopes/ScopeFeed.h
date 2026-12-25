@@ -37,6 +37,9 @@ public:
     void expect(int width, int height, int sourceWidth, int sourceHeight, int bits);
     // the source's real size (opened, or switched PAL <-> NTSC while it runs)
     void setSource(int sourceWidth, int sourceHeight);
+    // an SD picture's display aspect (the capture's Aspect choice), carried
+    // by its frames (Scopes::Frame::displayAspect) for the picker's Video
+    void setDisplayAspect(double aspect);
 
     // the newest frame, when newer than *sequence (which it then updates)
     bool latest(Scopes::Frame* out, quint64* sequence) const;
@@ -64,6 +67,7 @@ private:
     int m_sourceWidth = 720;
     int m_sourceHeight = 576;
     int m_bits = 10;
+    double m_displayAspect = 4.0 / 3.0;
     // newest frame
     QByteArray m_latest;
     int m_latestWidth = 0;

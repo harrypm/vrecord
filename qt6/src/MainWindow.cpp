@@ -67,6 +67,8 @@
 #include <QTabWidget>
 #include <QScreen>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QSet>
 #include <QGuiApplication>
 #include <QTextStream>
 #include <QTime>
@@ -1968,6 +1970,10 @@ void MainWindow::buildUi() {
     });
     connect(&m_backend, &BackendController::scopeFeedStarted, m_scopeHub, &ScopeHub::expect);
     connect(&m_backend, &BackendController::scopeSourceChanged, m_scopeHub, &ScopeHub::setSource);
+    // the Aspect box also changes from the input (WSS) and with the standard
+    connect(m_aspectRatioCombo, &QComboBox::currentTextChanged, this, [this] {
+        m_scopeHub->setDisplayAspect(sdAspect().startsWith(QStringLiteral("16/9")) ? 16.0 / 9.0 : 4.0 / 3.0);
+    });
 
     // ---- output side, laid out like the input side: caption, picture with
     // its meters (level with the input picture), transport under it, then
@@ -4387,6 +4393,13 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
             userScopeSettings.insert(key, settings.value(key));
         }
     }
+    // the scopes as a fresh install has them: on, the Scopes tab under the
+    // input preview, the default waveform monitor there, the group window's
+    // defaults (waveform monitor, vectorscope, RGB parade, Video)
+    QSettings().remove(QStringLiteral("scopes"));
+    m_scopeDock->setScopesEnabled(true);
+    m_scopeDock->miniHost()->scopeSlot()->applySettings(Scopes::Settings());
+    m_underPreviewTabs->setCurrentIndex(1);
     // a test signal running, as on a capture machine with the card's output
     // looped back to its input: one frame of the configured pattern (the
     // defaults: SMPTE SD bars 75%, NTSC) drawn by ffmpeg as the card gets it,
@@ -4416,7 +4429,10 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
             m_outputView->setFrame(still.picture);
             m_previewMeter->setLevels(still.peakDb, still.rmsDb);
             m_outputMeter->setLevels(still.peakDb, still.rmsDb);
-            m_scopeHub->inject(still.scope);
+            // the scopes' feed takes every 2nd frame (scopeFeedArguments)
+            if ((signalFrames & 1) == 0) {
+                m_scopeHub->inject(still.scope);
+            }
         });
         signalFeed.setTimerType(Qt::PreciseTimer);
         signalClock.start();
@@ -4461,6 +4477,24 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
         }
     };
+    // then as wide and tall as that page needs: no scroll bars, nothing cut
+    // off at the edges (the fonts differ between systems)
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        auto* scroll = qobject_cast<QScrollArea*>(m_tabs->widget(i));
+        if (!scroll || tabPage(m_tabs, i) != m_previewTab) {
+            continue;
+        }
+        m_tabs->setCurrentIndex(i);
+        settle();
+        for (int pass = 0; pass < 4 && scroll->horizontalScrollBar()->maximum() > 0; ++pass) {
+            resize(width() + scroll->horizontalScrollBar()->maximum() + 2, height());
+            settle();
+        }
+        for (int pass = 0; pass < 4 && scroll->verticalScrollBar()->maximum() > 0; ++pass) {
+            resize(width(), height() + scroll->verticalScrollBar()->maximum() + 2);
+            settle();
+        }
+    }
     // events for MS of real time (timers fire on time: the running signal's
     // frames keep coming)
     const auto runFor = [](int ms) {
@@ -4588,6 +4622,127 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
         group->close();
         settle();
     }
+    // the README's two pictures (copied to Resources/Documentation/images):
+    // the Video Preview page as a capture machine shows it with a source
+    // playing into a DeckLink card, with the standards mixed across the
+    // documentation:
+    //   vrecord-qt6-device-preview.png  PAL, EBU bars into the card, nothing
+    //                                   on its output
+    //   vrecord-qt6-relay.png           NTSC, SMPTE bars into the card, and
+    //                                   "Relay live feed to the device output"
+    //                                   on: the card's output carries the input
+    // each as the window shows that state (captions, meters, the output
+    // controls the relay turns off); signals blocked: nothing starts
+    signalFeed.stop();
+    if (QRadioButton* deckRadio = m_inputChoiceRadios.value(QStringLiteral("0")); deckRadio && m_previewTab) {
+        QRadioButton* was = nullptr;
+        for (QRadioButton* radio : std::as_const(m_inputChoiceRadios)) {
+            if (radio->isChecked()) {
+                was = radio;
+            }
+        }
+        {
+            const QSignalBlocker block(deckRadio);
+            deckRadio->setChecked(true);
+        }
+        placeUvcControls();
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            if (tabPage(m_tabs, i) == m_previewTab) {
+                m_tabs->setCurrentIndex(i);
+            }
+        }
+        m_underPreviewTabs->setCurrentIndex(1);
+        const bool relayWas = m_previewRelayCheck->isChecked();
+        const bool testSignalWas = m_testSignalOutputCheck->isChecked();
+        const QString patternWas = m_testPatternCombo->currentText();
+        const auto readmeShot = [&](const QString& file, const QString& standard, const QString& pattern, bool relay) {
+            VrecordConfig shotConfig = m_config;
+            shotConfig.setValue(QStringLiteral("STANDARD_CHOICE"), standard);
+            shotConfig.setValue(QStringLiteral("TEST_SIGNAL_PATTERN_CHOICE"), pattern);
+            BackendController::TestSignalStill shot;
+            QString error;
+            if (!m_backend.renderTestSignalStill(shotConfig, &shot, &error)) {
+                fprintf(stderr, "screenshots: %s left out, no %s picture (%s)\n", qPrintable(file), qPrintable(pattern), qPrintable(error));
+                return;
+            }
+            {
+                const QSignalBlocker blockRelay(m_previewRelayCheck);
+                const QSignalBlocker blockSignal(m_testSignalOutputCheck);
+                const QSignalBlocker blockPattern(m_testPatternCombo);
+                m_previewRelayCheck->setChecked(relay);
+                m_testSignalOutputCheck->setChecked(false);
+                setComboValue(m_testPatternCombo, pattern);
+            }
+            updateDerivedState();
+            // the card's input at its frame rate: the input pane, its meter
+            // and the scopes; with the relay the output pane and its meter
+            // too (the monitored pair, 1/2)
+            const double fps = shot.mode.fps() > 0 ? shot.mode.fps() : 25.0;
+            QElapsedTimer clock;
+            qint64 frames = 0;
+            QTimer feed;
+            connect(&feed, &QTimer::timeout, this, [&] {
+                const qint64 due = qint64(double(clock.nsecsElapsed()) * fps / 1e9);
+                if (due <= frames) {
+                    return;
+                }
+                frames = due;
+                m_inputView->setFrame(shot.picture);
+                m_previewMeter->setLevels(shot.peakDb, shot.rmsDb);
+                if ((frames & 1) == 0) {
+                    m_scopeHub->inject(shot.scope);   // every 2nd frame, as the feed
+                }
+                if (relay) {
+                    m_outputView->setFrame(shot.picture);
+                    m_outputMeter->setLevels({shot.peakDb.value(0, -120.0f), shot.peakDb.value(1, -120.0f)},
+                                             {shot.rmsDb.value(0, -120.0f), shot.rmsDb.value(1, -120.0f)});
+                }
+            });
+            feed.setTimerType(Qt::PreciseTimer);
+            clock.start();
+            feed.start(2);
+            const auto showState = [&] {
+                m_inputView->setCaption(shot.inputCaption);
+                if (relay) {
+                    m_outputView->setCaption(QStringLiteral("relay: live input on the output"));
+                } else {
+                    m_outputView->setCaption(QString());
+                    m_outputView->clearFrame(QStringLiteral("No hardware output running"));
+                    m_outputMeter->setLevels({}, {});
+                }
+                m_previewToggleButton->setText(QStringLiteral("Stop Preview"));
+                m_previewToggleButton->setIcon(builtinIcon(QStyle::SP_MediaStop));
+            };
+            showState();
+            settle();
+            // two seconds: the scopes' frames/s then counts only this signal
+            runFor(2200);
+            showState();   // (the window's own refreshes ran meanwhile)
+            scrubAll();
+            settle();
+            const QString path = QDir(folder).filePath(file);
+            if (grab().save(path)) {
+                saved << path;
+            }
+            feed.stop();
+        };
+        readmeShot(QStringLiteral("vrecord-qt6-device-preview.png"), QStringLiteral("PAL"), QStringLiteral("EBU Bars (75%)"), false);
+        readmeShot(QStringLiteral("vrecord-qt6-relay.png"), QStringLiteral("NTSC"), QStringLiteral("SMPTE SD Bars (75%)"), true);
+        {
+            const QSignalBlocker blockRelay(m_previewRelayCheck);
+            const QSignalBlocker blockSignal(m_testSignalOutputCheck);
+            const QSignalBlocker blockPattern(m_testPatternCombo);
+            m_previewRelayCheck->setChecked(relayWas);
+            m_testSignalOutputCheck->setChecked(testSignalWas);
+            setComboValue(m_testPatternCombo, patternWas);
+        }
+        if (was && was != deckRadio) {
+            const QSignalBlocker block(was);
+            was->setChecked(true);
+        }
+        placeUvcControls();
+        updateDerivedState();
+    }
     {
         QSettings settings;
         settings.remove(QStringLiteral("scopes"));
@@ -4595,7 +4750,6 @@ QStringList MainWindow::saveScreenshots(const QString& folder) {
             settings.setValue(QStringLiteral("scopes/") + it.key(), it.value());
         }
     }
-    signalFeed.stop();
     if (haveStill) {
         const QSignalBlocker block(m_testSignalOutputCheck);
         m_testSignalOutputCheck->setChecked(false);
@@ -5526,6 +5680,50 @@ QStringList MainWindow::runSelfTest() {
                   worst <= 3.0 && std::abs(white75 - 75.0) <= 0.5 && std::abs(ntscBlack - 7.5) <= 0.2 && drawn,
                   QStringLiteral("worst target miss %1 px of 1024; 75% white %2 IRE; NTSC black %3 IRE; %4")
                       .arg(worst, 0, 'f', 2).arg(white75, 0, 'f', 2).arg(ntscBlack, 0, 'f', 2).arg(sizes.join(QStringLiteral(", "))));
+
+            // the picker's Video: the bars come out as 75% R'G'B' (191) at
+            // the display aspect (4:3 PAL, 16:9 from the Aspect choice, HD
+            // square pixels); Field 1 / Field 2 show the even / odd lines
+            // only; the group window's four places start as four different views
+            Scopes::Settings video;
+            video.type = Scopes::Type::Video;
+            const QImage picture = Scopes::render(bars, video, QSize(640, 360));
+            int worstLevel = 0;
+            for (int bar = 0; bar < 7 && !picture.isNull(); ++bar) {
+                const QRgb pixel = picture.pixel((2 * bar + 1) * picture.width() / 14, picture.height() / 2);
+                const int want[3] = {191 * rgb[bar][0], 191 * rgb[bar][1], 191 * rgb[bar][2]};
+                worstLevel = std::max({worstLevel, std::abs(qRed(pixel) - want[0]), std::abs(qGreen(pixel) - want[1]),
+                                       std::abs(qBlue(pixel) - want[2])});
+            }
+            Scopes::Frame wide = bars;
+            wide.displayAspect = 16.0 / 9.0;
+            const QSize wideSize = Scopes::render(wide, video, QSize(640, 480)).size();
+            Scopes::Frame hd = Scopes::colourBars(960, 540, 0);
+            const QSize hdSize = Scopes::render(hd, video, QSize(400, 400)).size();
+            Scopes::Frame fields = bars;
+            for (int line = 0; line < fields.height; ++line) {
+                std::fill_n(fields.y.begin() + qsizetype(line) * fields.width, fields.width, uint16_t(line % 2 ? 940 : 64));
+                std::fill_n(fields.cb.begin() + qsizetype(line) * (fields.width / 2), fields.width / 2, uint16_t(512));
+                std::fill_n(fields.cr.begin() + qsizetype(line) * (fields.width / 2), fields.width / 2, uint16_t(512));
+            }
+            const auto fieldLevel = [&fields, &video](int field) {
+                Scopes::Settings settings = video;
+                settings.videoField = field;
+                const QImage image = Scopes::render(fields, settings, QSize(320, 240));
+                return image.isNull() ? -1 : qGray(image.pixel(image.width() / 2, image.height() / 2));
+            };
+            const int field1 = fieldLevel(1);
+            const int field2 = fieldLevel(2);
+            QSet<int> places;
+            for (int place = 1; place <= 4; ++place) {
+                places.insert(int(Scopes::groupDefaultType(place)));
+            }
+            check(QStringLiteral("Scopes: Video shows the picture (75% bars, display aspect, one field), four different views in the group window"),
+                  picture.size() == QSize(480, 360) && worstLevel <= 3 && wideSize == QSize(640, 360) && hdSize == QSize(400, 225)
+                      && field1 >= 0 && field1 <= 3 && field2 >= 252 && places.size() == 4 && places.contains(int(Scopes::Type::Video)),
+                  QStringLiteral("4:3 %1x%2, worst bar level miss %3 of 255; 16:9 %4x%5; HD %6x%7; field 1 grey %8, field 2 grey %9; group places %10")
+                      .arg(picture.width()).arg(picture.height()).arg(worstLevel).arg(wideSize.width()).arg(wideSize.height())
+                      .arg(hdSize.width()).arg(hdSize.height()).arg(field1).arg(field2).arg(places.size()));
         }
         {
             // the counters: the bundled face at one pixel size on every
@@ -5932,6 +6130,8 @@ void MainWindow::updateDerivedState() {
     autoAspectForStandard();
     updateDeckVbiState();
     syncConfigFromUi();
+    // the scopes' Video shows an SD picture at the Aspect choice, as the input preview does
+    m_scopeHub->setDisplayAspect(sdAspect().startsWith(QStringLiteral("16/9")) ? 16.0 / 9.0 : 4.0 / 3.0);
     const bool ffplayMonitor = m_ffplayMonitorCheck->isChecked();
     m_playbackViewCombo->setEnabled(ffplayMonitor);
     m_playbackPassCombo->setEnabled(ffplayMonitor);

@@ -291,6 +291,8 @@ QImage render(const Frame& frame, const Settings& settings, const QSize& size)
         return renderVectorscope(frame, settings, size);
     case Type::RgbParade:
         return renderRgbParade(frame, settings, size);
+    case Type::Video:
+        return renderVideo(frame, settings, size);
     }
     return QImage();
 }

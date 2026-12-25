@@ -25,7 +25,15 @@
 </p>
 
 <p align="center">
-  <img src="Resources/Documentation/images/vrecord-qt6-video-preview.png" alt="Vrecord on Windows: live input preview, output feed, level meters and playout transport" width="900">
+  <img src="Resources/Documentation/images/vrecord-qt6-device-preview.png" alt="Vrecord's Video Preview page: the live picture from a DeckLink card's input (PAL colour bars) with its audio meter and a waveform monitor below it; nothing is playing on the card's output" width="900">
+  <br>
+  <em>Live preview of a DeckLink card's input (PAL), with the audio meter and a waveform monitor.</em>
+</p>
+
+<p align="center">
+  <img src="Resources/Documentation/images/vrecord-qt6-relay.png" alt="Vrecord's Video Preview page in relay mode: the live input from a DeckLink card (NTSC colour bars) also goes out of the card's output, so both previews show the same picture" width="900">
+  <br>
+  <em>Relay mode: the live input also goes out of the card's output, here in NTSC.</em>
 </p>
 
 ---
@@ -59,7 +67,7 @@ On macOS and Linux, Vrecord can also be installed with Homebrew from the AMIA Op
 - **Install**:
   - The Qt6 installer is per user and needs no administrator rights. It installs into `%LOCALAPPDATA%\Programs\vrecord`, with Start Menu shortcuts.
   - Either portable zip runs from any folder.
-- **Run**: `Vrecord.exe`. In the Qt6 package, Vrecord opens on Video Preview: live input preview, file playout to the card's output, level meters, a test signal generator, and Record / Passthrough / Audio Check.
+- **Run**: `Vrecord.exe`. In the Qt6 package, Vrecord opens on Video Preview: live input preview with scopes, relay of the input to the card's output, file playout to the card's output, level meters, a test signal generator, and Record / Passthrough / Audio Check.
 - **Updates** (Qt6): set in *Config → Updates* (off, notify, or install when Vrecord closes). Only published Qt6 releases are offered, and every download is checked against `SHA256SUMS.txt`.
 
 ### Building from source

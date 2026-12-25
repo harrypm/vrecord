@@ -1148,10 +1148,9 @@ int MainWindow::cliCommand(const QStringList& command, QJsonObject* step) {
                                         QStringLiteral("group4")};
         static const QStringList layouts{QStringLiteral("single"), QStringLiteral("split"), QStringLiteral("quad")};
         // a group place not yet used starts as the group window makes it
+        // (waveform monitor, vectorscope, RGB parade, Video); mini: waveform
         const auto defaultType = [](const QString& panel) {
-            return panel == QStringLiteral("group2") ? Scopes::Type::Vectorscope
-                   : panel == QStringLiteral("group3") ? Scopes::Type::RgbParade
-                                                       : Scopes::Type::Waveform;
+            return panel.startsWith(QStringLiteral("group")) ? Scopes::groupDefaultType(panel.mid(5).toInt()) : Scopes::Type::Waveform;
         };
         bool onOff = false;
         const auto parseOnOff = [&onOff](const QString& v) {

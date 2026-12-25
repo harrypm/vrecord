@@ -64,6 +64,11 @@ void ScopeFeed::setSource(int sourceWidth, int sourceHeight) {
     m_sourceHeight = sourceHeight;
 }
 
+void ScopeFeed::setDisplayAspect(double aspect) {
+    QMutexLocker lock(&m_mutex);
+    m_displayAspect = aspect;
+}
+
 void ScopeFeed::inject(const Scopes::Frame& frame) {
     {
         QMutexLocker lock(&m_mutex);
@@ -98,6 +103,7 @@ bool ScopeFeed::latest(Scopes::Frame* out, quint64* sequence) const {
     out->height = lines;
     out->lines = (m_sourceHeight >= 570 && m_sourceHeight <= 580) ? 625 : (m_sourceHeight >= 480 && m_sourceHeight <= 490) ? 525 : 0;
     out->sourceWidth = sd ? 720 : m_sourceWidth;
+    out->displayAspect = out->lines ? m_displayAspect : 0.0;
     out->sequence = m_sequence;
     const size_t luma = size_t(width) * size_t(height);
     const size_t chroma = size_t(width / 2) * size_t(height);

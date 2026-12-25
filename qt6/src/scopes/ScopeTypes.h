@@ -6,7 +6,8 @@
  * model (a picker per panel, pop-out windows, Quad grouping) is how they are
  * shown. They read the input's decoded 4:2:2 picture, unscaled, as 10-bit
  * Y / Cb / Cr planes (ScopeFrame) that the live preview's ffmpeg sends next
- * to the picture it shows (ScopeFeed).
+ * to the picture it shows (ScopeFeed). The picker also offers that picture
+ * itself (Video), so a Quad can hold the picture beside the three scopes.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -33,6 +34,10 @@ struct Frame {
     int lines = 625;
     // the source's samples a line before the feed scaled it (720 SD, 1920 HD)
     int sourceWidth = 720;
+    // SD: the picture's display aspect, the capture's Aspect choice (4:3 or
+    // 16:9 for the whole 720-sample line, as the input preview shows it);
+    // 0 = not known: 4:3. HD has square pixels: width / height.
+    double displayAspect = 0.0;
     std::vector<uint16_t> y;
     std::vector<uint16_t> cb;
     std::vector<uint16_t> cr;
@@ -57,11 +62,15 @@ inline qsizetype frameBytes(int width, int height, int bits = 10) {
 // red, blue), the self-test's and the screenshots' reference picture
 Frame colourBars(int width, int height, int lines, double percent = 0.75);
 
-enum class Type { Waveform = 0, Vectorscope = 1, RgbParade = 2 };
-constexpr int kTypeCount = 3;
-QString typeName(Type type);       // "Waveform monitor", "Vectorscope", "RGB parade"
-QString typeKey(Type type);        // "waveform", "vectorscope", "parade" (CLI, settings)
+// Video: the picture the scopes read, not a scope
+enum class Type { Waveform = 0, Vectorscope = 1, RgbParade = 2, Video = 3 };
+constexpr int kTypeCount = 4;
+QString typeName(Type type);       // "Waveform monitor", "Vectorscope", "RGB parade", "Video"
+QString typeKey(Type type);        // "waveform", "vectorscope", "parade", "video" (CLI, settings)
 bool typeFromKey(const QString& key, Type* type);
+// what the group window's places 1-4 start as: waveform monitor,
+// vectorscope, RGB parade, Video (four different views in a Quad)
+Type groupDefaultType(int place);
 
 struct Settings {
     Type type = Type::Waveform;
@@ -86,6 +95,9 @@ struct Settings {
     int paradeChannel = 0;           // 0 RGB, 1 R, 2 G, 3 B, 4 W (luma)
     bool parade10bit = false;        // Range: 8-bit 0-255 / 10-bit 0-1023
     bool paradeFullArea = false;     // Area: Active / Full
+
+    // Video
+    int videoField = 0;              // 0 All, 1 Field 1, 2 Field 2 (that field's lines, doubled)
 
     // colours of the window, for the waveform monitor's non-phosphor look
     QPalette palette;

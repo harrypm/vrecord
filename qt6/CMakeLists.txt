@@ -109,6 +109,7 @@ add_executable(VrecordQt6 WIN32 MACOSX_BUNDLE
   src/scopes/WaveformScope.cpp
   src/scopes/VectorScope.cpp
   src/scopes/RgbParade.cpp
+  src/scopes/VideoPicture.cpp
   src/scopes/ScopeFeed.cpp
   src/scopes/ScopeHub.cpp
   src/scopes/ScopeWidgets.cpp

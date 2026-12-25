@@ -12,6 +12,8 @@
 
 #include <QTimer>
 
+#include <cmath>
+
 void ScopeRenderWorker::render(const QVector<Job>& jobs, bool force) {
     const bool fresh = m_feed->latest(&m_frame, &m_sequence);
     if (fresh || force) {
@@ -82,6 +84,15 @@ void ScopeHub::setSource(int sourceWidth, int sourceHeight) {
     m_height = sourceHeight;
     m_lines = linesFor(sourceHeight);
     m_feed->setSource(sourceWidth, sourceHeight);
+    refresh();
+}
+
+void ScopeHub::setDisplayAspect(double aspect) {
+    if (aspect <= 0.0 || std::abs(aspect - m_displayAspect) < 1e-6) {
+        return;
+    }
+    m_displayAspect = aspect;
+    m_feed->setDisplayAspect(aspect);
     refresh();
 }
 

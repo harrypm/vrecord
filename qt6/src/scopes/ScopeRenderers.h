@@ -23,6 +23,9 @@ namespace Scopes {
 QImage renderWaveform(const Frame& frame, const Settings& settings, const QSize& size);
 QImage renderVectorscope(const Frame& frame, const Settings& settings, const QSize& size);
 QImage renderRgbParade(const Frame& frame, const Settings& settings, const QSize& size);
+// the picture itself (VideoPicture.cpp): the largest image of its display
+// aspect that fits in size
+QImage renderVideo(const Frame& frame, const Settings& settings, const QSize& size);
 
 // the scope settings.type picks
 QImage render(const Frame& frame, const Settings& settings, const QSize& size);
