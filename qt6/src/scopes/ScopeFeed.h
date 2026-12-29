@@ -32,11 +32,15 @@ public:
     QString url() const;   // "tcp://127.0.0.1:<port>", empty when not listening
 
     // the raster of the frames the next connection sends, and the source's
-    // size as known; call before ffmpeg starts. SD comes as 720 x 576 with
-    // the source's lines at the top: the frames are cut to its height
-    void expect(int width, int height, int sourceWidth, int sourceHeight, int bits);
+    // size as known; call before ffmpeg starts. SD comes as 720 x 576 (720 x
+    // 608 with the VBI rows) with the source's lines at the top: the frames
+    // are cut to its height. vbiRows: the source's top rows that are VBI
+    // lines on the feed (0: the picture only)
+    void expect(int width, int height, int sourceWidth, int sourceHeight, int bits, int vbiRows = 0);
     // the source's real size (opened, or switched PAL <-> NTSC while it runs)
-    void setSource(int sourceWidth, int sourceHeight);
+    void setSource(int sourceWidth, int sourceHeight, int vbiRows = 0);
+    // the standard of an SD picture this many rows high: 625, 525, 0 = not SD
+    static int linesFor(int pictureHeight);
     // an SD picture's display aspect (the capture's Aspect choice), carried
     // by its frames (Scopes::Frame::displayAspect) for the picker's Video
     void setDisplayAspect(double aspect);
@@ -66,6 +70,7 @@ private:
     int m_height = 0;
     int m_sourceWidth = 720;
     int m_sourceHeight = 576;
+    int m_sourceVbiRows = 0;
     int m_bits = 10;
     double m_displayAspect = 4.0 / 3.0;
     // newest frame

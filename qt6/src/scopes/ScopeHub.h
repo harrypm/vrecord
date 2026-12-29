@@ -54,8 +54,9 @@ public:
 
     bool start();                 // the feed listens; false: no scopes
     QString feedUrl() const;      // for the preview command (empty: none)
-    void expect(int width, int height, int sourceWidth, int sourceHeight, int bits);
-    void setSource(int sourceWidth, int sourceHeight);
+    // vbiRows: the source's top rows that are VBI lines (ScopeFeed::expect)
+    void expect(int width, int height, int sourceWidth, int sourceHeight, int bits, int vbiRows);
+    void setSource(int sourceWidth, int sourceHeight, int vbiRows);
     // an SD picture's display aspect (4:3 / 16:9), for the picker's Video
     void setDisplayAspect(double aspect);
     void inject(const Scopes::Frame& frame);
@@ -97,7 +98,7 @@ private:
     int m_width = 0;
     int m_height = 0;
     int m_lines = 625;
+    int m_vbiRows = 0;
     double m_displayAspect = 4.0 / 3.0;
-    static int linesFor(int sourceHeight);
     QString m_status;
 };

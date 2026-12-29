@@ -1128,7 +1128,8 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
     // PAL capture carries the card's VBI lines above the picture. Shown
     // (DECKLINK_VBI_PREVIEW), they make the pane taller at the picture's
     // scale and it keeps its width, so PAL's WSS rows still fit at full
-    // width. The scopes, the WSS reader and the relay take the picture only.
+    // width. The scopes read what the pane shows (with the VBI rows or
+    // without); the WSS reader and the relay take the picture only.
     // Captured at 10 bits: some cards give VBI lines only in 10-bit frames
     const int vbiRows = deckLinkVbiRows(config, frameCode);
     const bool showVbi = vbiRows > 0 && config.value(QStringLiteral("DECKLINK_VBI_PREVIEW"), QStringLiteral("true")) == QStringLiteral("true");
@@ -1221,8 +1222,10 @@ bool BackendController::startVideoPreview(const VrecordConfig& config, QString* 
 
     // the scopes' feed: the card's picture at the mode's raster, 10-bit - the
     // preview then captures the card's native 10-bit 4:2:2 (as the relay
-    // does) instead of 8-bit UYVY
-    const QStringList scopeOut = scopeFeedArguments(frameMode.width, frameMode.height, 10, vbiCrop);
+    // does) instead of 8-bit UYVY. The VBI frame shown with its VBI rows:
+    // the scopes read the whole frame too (720x608 / 720x512)
+    const QStringList scopeOut = showVbi ? scopeFeedArguments(frameMode.width, frameMode.height + vbiRows, 10, vbiCrop, vbiRows)
+                                         : scopeFeedArguments(frameMode.width, frameMode.height, 10, vbiCrop);
     QStringList scopeDeviceOptions = deviceOptions;
     if (const qsizetype format = scopeDeviceOptions.indexOf(QStringLiteral("uyvy422")); format >= 0) {
         scopeDeviceOptions[format] = QStringLiteral("yuv422p10");
@@ -1554,8 +1557,12 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
     }
     QList<FrameFeed::Attempt> attempts{attempt};
     // the scopes' feed, at the raster the device opens at (Auto not known
-    // yet: SD 625); should the feed output not open, the preview runs without
-    const QStringList scopeArguments = scopeFeedArguments(sourceWidth > 0 ? sourceWidth : 720, sourceHeight > 0 ? sourceHeight : 576, 8);
+    // yet: SD 625); should the feed output not open, the preview runs
+    // without. A VBI pin mode raster shown with its VBI rows: the scopes
+    // read them too
+    const VideoModes::SdRaster scopeRaster = VideoModes::sdRaster(sourceWidth, sourceHeight);
+    const QStringList scopeArguments = scopeFeedArguments(sourceWidth > 0 ? sourceWidth : 720, sourceHeight > 0 ? sourceHeight : 576, 8, {},
+                                                          showVbi && scopeRaster.hasVbi() ? scopeRaster.vbiRows : 0);
     if (!scopeArguments.isEmpty()) {
         attempts.first().arguments << scopeArguments;
         attempts.first().label += QStringLiteral(" + scopes");
@@ -1590,7 +1597,7 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
             QSettings().setValue(uvcRasterKey(device), raster);
             emit inputStatus(QStringLiteral("streaming (%1, now %2x%3 - followed without a restart)").arg(label).arg(rasterWidth).arg(rasterHeight));
             // the scopes take the new standard's lines, levels and graticule
-            emit scopeSourceChanged(rasterWidth, VideoModes::activeHeight(rasterWidth, rasterHeight));
+            reportScopeSource(rasterWidth, rasterHeight);
         });
     }
     if (!scopeArguments.isEmpty()) {
@@ -1599,7 +1606,7 @@ bool BackendController::startUvcPreview(const VrecordConfig& config, QString* er
         FrameFeed* const feed = m_previewFeed;
         connect(m_previewFeed, &FrameFeed::sourceRaster, this, [this, feed](int rasterWidth, int rasterHeight) {
             if (feed == m_previewFeed) {
-                emit scopeSourceChanged(rasterWidth, VideoModes::activeHeight(rasterWidth, rasterHeight));
+                reportScopeSource(rasterWidth, rasterHeight);
             }
         });
     }
@@ -2087,43 +2094,71 @@ QString BackendController::uvcRasterKey(QString device) {
 // (tcp://127.0.0.1:<port>), 4:2:2 at the capture's own depth (8-bit UVC,
 // 10-bit DeckLink: no conversion that adds nothing - 10-bit for an 8-bit
 // source cost 10% of a core more in ffmpeg), every 2nd frame. SD goes out as
-// a 720 x 576 frame with the picture's own lines at the top, unscaled
+// a 720 x 576 frame (720 x 608 with the VBI rows the preview shows) with the
+// picture's own lines at the top, unscaled
 // vertically, and the source's real size is reported (scopeSourceChanged)
 // when ffmpeg opens it and whenever it switches (PAL 576 <-> NTSC 480 / 486
 // followed live): the scopes take exactly those lines, with that standard's
 // levels. The raster the device opened at last time can be the other
 // standard (seen 2026-12-09: PAL squeezed into 480 lines and read as NTSC
 // before this). An HD picture goes out halved, fixed for the run.
-QStringList BackendController::scopeFeedArguments(int sourceWidth, int sourceHeight, int bits, const QString& vbiCrop) {
+BackendController::ScopeFeedPlan BackendController::scopeFeedPlan(int sourceWidth, int sourceHeight, int bits, const QString& vbiCrop, int keptVbiRows) {
+    ScopeFeedPlan plan;
+    if (sourceWidth <= 0 || sourceHeight <= 0) {
+        return plan;
+    }
+    const QString format = bits > 8 ? QStringLiteral("yuv422p10le") : QStringLiteral("yuv422p");
+    plan.width = 720;
+    plan.height = 576;
+    plan.sourceHeight = sourceHeight;
+    // a VBI raster (720x608 / 720x512) shown with its VBI rows: the scopes
+    // read the whole frame, as the preview shows it, on a 720x608 feed
+    // (PAL 608, NTSC 512 at the top; a switch to a picture-only raster
+    // while it runs pads the same way). Shown without them, the scopes take
+    // its picture, the VBI rows cropped off (also when the device switches
+    // to or from one while it runs), and the source is reported as that
+    // picture. A DeckLink VBI frame's crop comes from the caller (its NTSC
+    // frame is 26 rows + 486)
+    const int pictureHeight = VideoModes::activeHeight(sourceWidth, sourceHeight);
+    if (keptVbiRows > 0 && sourceWidth <= 1024 && sourceHeight <= 608 && keptVbiRows < sourceHeight) {
+        plan.height = 608;
+        plan.vbiRows = keptVbiRows;
+        plan.filter = QStringLiteral("framestep=2,scale=720:'min(ih\\,608)':flags=neighbor,pad=720:608:0:0,format=%1").arg(format);
+    } else if (pictureHeight <= 576 && sourceWidth <= 1024) {
+        plan.filter = QStringLiteral("framestep=2,%1,scale=720:'min(ih\\,576)':flags=neighbor,pad=720:576:0:0,format=%2")
+                          .arg(vbiCrop.isEmpty() ? VideoModes::vbiCropFilter() : vbiCrop, format);
+        plan.sourceHeight = pictureHeight;
+    } else {
+        plan.width = (sourceWidth / 2) & ~1;   // 4:2:2: an even number of samples
+        plan.height = sourceHeight / 2;
+        plan.filter = QStringLiteral("framestep=2,scale=%1:%2:flags=neighbor,format=%3").arg(plan.width).arg(plan.height).arg(format);
+    }
+    return plan;
+}
+
+QStringList BackendController::scopeFeedArguments(int sourceWidth, int sourceHeight, int bits, const QString& vbiCrop, int keptVbiRows) {
+    m_scopeKeepsVbi = false;
     if (m_scopeUrl.isEmpty() || sourceWidth <= 0 || sourceHeight <= 0) {
         return {};
     }
-    const QString format = bits > 8 ? QStringLiteral("yuv422p10le") : QStringLiteral("yuv422p");
-    QString filter;
-    int width = 720;
-    int height = 576;
-    // a VBI raster (720x608 / 720x512): the scopes take its picture, the VBI
-    // rows above it cropped off (also when the device switches to or from
-    // one while it runs), and the source is reported as that picture. A
-    // DeckLink VBI frame's crop comes from the caller (its NTSC frame is 26
-    // rows + 486)
-    const int pictureHeight = VideoModes::activeHeight(sourceWidth, sourceHeight);
-    if (pictureHeight <= 576 && sourceWidth <= 1024) {
-        filter = QStringLiteral("framestep=2,%1,scale=720:'min(ih\\,576)':flags=neighbor,pad=720:576:0:0,format=%2")
-                     .arg(vbiCrop.isEmpty() ? VideoModes::vbiCropFilter() : vbiCrop, format);
-        sourceHeight = pictureHeight;
-    } else {
-        width = (sourceWidth / 2) & ~1;   // 4:2:2: an even number of samples
-        height = sourceHeight / 2;
-        filter = QStringLiteral("framestep=2,scale=%1:%2:flags=neighbor,format=%3").arg(width).arg(height).arg(format);
-    }
-    emit scopeFeedStarted(width, height, sourceWidth, sourceHeight, bits > 8 ? 10 : 8);
+    const ScopeFeedPlan plan = scopeFeedPlan(sourceWidth, sourceHeight, bits, vbiCrop, keptVbiRows);
+    m_scopeKeepsVbi = plan.vbiRows > 0;
+    emit scopeFeedStarted(plan.width, plan.height, sourceWidth, plan.sourceHeight, bits > 8 ? 10 : 8, plan.vbiRows);
     return {QStringLiteral("-map"), QStringLiteral("0:v:0"),
-            QStringLiteral("-vf"), filter,
+            QStringLiteral("-vf"), plan.filter,
             QStringLiteral("-an"),
             QStringLiteral("-f"), QStringLiteral("rawvideo"),
             QStringLiteral("-flush_packets"), QStringLiteral("1"),
             m_scopeUrl};
+}
+
+void BackendController::reportScopeSource(int rasterWidth, int rasterHeight) {
+    const VideoModes::SdRaster sd = VideoModes::sdRaster(rasterWidth, rasterHeight);
+    if (m_scopeKeepsVbi && sd.hasVbi()) {
+        emit scopeSourceChanged(rasterWidth, rasterHeight, sd.vbiRows);
+    } else {
+        emit scopeSourceChanged(rasterWidth, VideoModes::activeHeight(rasterWidth, rasterHeight), 0);
+    }
 }
 
 // "ffmpeg -h demuxer=<input>" lists the input's options, once per ffmpeg and

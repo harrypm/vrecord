@@ -561,12 +561,14 @@ QImage renderVectorscope(const Frame& frame, const Settings& settings, const QSi
         const qint32 fieldCount = settings.vecField != 1 ? 2 : 1;
         const qint32 startingFrame = settings.vecField != 2 ? 0 : 1;
 
-        // Scope area: Active video (the 704 active samples) / Full frame
-        // (8 samples a side at the source's rate, scaled with the feed)
+        // Scope area: Active video (the 704 active samples of the picture's
+        // lines: 8 samples a side at the source's rate, scaled with the feed,
+        // and no VBI rows) / Full frame (every sample of every row). The VBI
+        // rows are an even number, so a row's field stays its parity
         const qint32 edge = settings.vecFullArea ? 0 : static_cast<qint32>(std::lround(8.0 * frame.width / std::max(1, frame.sourceWidth)));
         const qint32 xStart = qBound<qint32>(0, edge, frame.width - 1);
         const qint32 xEnd = qBound<qint32>(xStart + 1, frame.width - edge, frame.width);
-        const qint32 yStart = 0;
+        const qint32 yStart = settings.vecFullArea ? 0 : qBound<qint32>(0, frame.vbiRows, frame.height - 1);
         const qint32 yEnd = frame.height;
 
         const TbcMetaData::VideoParameters videoParameters = videoParametersFor(frame.lines);

@@ -32,6 +32,12 @@ struct Frame {
     // the source's line standard: 625 (PAL / SECAM), 525 (NTSC); 0 = not SD
     // (HD: the feed is half the source's size)
     int lines = 625;
+    // SD with the VBI lines (a VBI pin mode or DeckLink VBI frame, 720x608 /
+    // 720x512, while the preview shows them): the top rows that are VBI
+    // lines, the picture below them; 0 = the picture only. The waveform
+    // monitor plots them with the picture; the vectorscope's and the
+    // parade's Active area leave them out, Full takes them
+    int vbiRows = 0;
     // the source's samples a line before the feed scaled it (720 SD, 1920 HD)
     int sourceWidth = 720;
     // SD: the picture's display aspect, the capture's Aspect choice (4:3 or

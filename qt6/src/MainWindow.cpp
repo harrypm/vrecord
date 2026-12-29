@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 #include "UvcCapture.h"
 #include "UvcControls.h"
+#include "scopes/ScopeFeed.h"
 #include "scopes/ScopeHub.h"
 #include "scopes/ScopeRenderers.h"
 #include "scopes/ScopeWidgets.h"
@@ -1315,7 +1316,8 @@ void MainWindow::buildUi() {
                                                    "for SDI inputs; what a card gives on its other inputs depends on the model. HD is captured as before."));
     m_deckVbiPreviewCheck = makeCheckBox(QStringLiteral("Show the VBI lines in the preview"));
     m_deckVbiPreviewCheck->setToolTip(QStringLiteral("On: the preview shows the whole frame, the VBI rows above the picture. Off: the picture only.\n"
-                                                     "The recording keeps them either way; the scopes and the relay take the picture only."));
+                                                     "The recording keeps them either way; the relay takes the picture only. The scopes read\n"
+                                                     "what the preview shows (the vectorscope's and the RGB parade's Active area leave the VBI rows out)."));
     m_deckVbiAccessCropCheck = makeCheckBox(QStringLiteral("Leave the VBI lines out of the access MP4"));
     m_deckVbiAccessCropCheck->setToolTip(QStringLiteral("On: the access MP4 holds the picture only (720x576 PAL / 720x480 NTSC), for viewing.\n"
                                                         "Off: the whole frame, VBI rows included. The preservation file keeps them either way."));
@@ -1507,8 +1509,9 @@ void MainWindow::buildUi() {
     m_uvcVbiNote->setWordWrap(true);
     m_uvcVbiPreviewCheck = makeCheckBox(QStringLiteral("Show the VBI lines in the preview"));
     m_uvcVbiPreviewCheck->setToolTip(QStringLiteral("On: the preview shows the whole frame, the VBI rows (teletext, closed captions, VITC, WSS,\n"
-                                                    "test signals) above the picture. Off: the picture only. The recording always keeps them;\n"
-                                                    "the scopes always take the picture only (its line numbers and levels)."));
+                                                    "test signals) above the picture. Off: the picture only. The recording always keeps them.\n"
+                                                    "The scopes read what the preview shows: on, the waveform monitor has the VBI lines too\n"
+                                                    "(the vectorscope's and the RGB parade's Active area leave them out)."));
     m_uvcVbiAccessCropCheck = makeCheckBox(QStringLiteral("Leave the VBI lines out of the access MP4"));
     m_uvcVbiAccessCropCheck->setToolTip(QStringLiteral("On: the access MP4 holds the picture only (720x576 / 720x480), for viewing.\n"
                                                        "Off: the whole frame, VBI rows included. The preservation file keeps them either way."));
@@ -4929,6 +4932,91 @@ QStringList MainWindow::runSelfTest() {
             check(QStringLiteral("VBI crop filter (preview / scopes) through ffmpeg"),
                   sizes == QStringList{QStringLiteral("720x576"), QStringLiteral("720x480"), QStringLiteral("720x576")},
                   sizes.join(QStringLiteral(" ")));
+        }
+        // the scopes with a VBI raster's VBI rows (UVC_VBI_PREVIEW /
+        // DECKLINK_VBI_PREVIEW on): the feed's filter through ffmpeg into a
+        // ScopeFeed over TCP, as the preview sends it. PAL 608 and NTSC 512
+        // keep every row (VBI rows red, picture black); shown without them,
+        // the crop leaves the picture. Then on the NTSC frame: the waveform
+        // monitor plots the VBI rows, the vectorscope's and the parade's
+        // Active area leave them out and Full takes them, Video has the
+        // preview's shape (4:3 picture + 32 rows: 450x360 in 640x360)
+        if (QFileInfo::exists(m_backend.ffmpegExecutable())) {
+            struct Case { int height, keptVbiRows, wantHeight, wantLines, wantVbi; bool wantTopRed; };
+            const Case cases[] = {{608, 32, 608, 625, 32, true}, {512, 32, 512, 525, 32, true}, {608, 0, 576, 625, 0, false}};
+            QStringList seen;
+            bool feedOk = true;
+            Scopes::Frame ntscVbi;
+            for (const Case& c : cases) {
+                const BackendController::ScopeFeedPlan plan = BackendController::scopeFeedPlan(720, c.height, 8, {}, c.keptVbiRows);
+                ScopeFeed feed;
+                Scopes::Frame frame;
+                bool got = false;
+                if (!plan.filter.isEmpty() && feed.startListening()) {
+                    feed.expect(plan.width, plan.height, 720, plan.sourceHeight, 8, plan.vbiRows);
+                    QProcess ffmpeg;
+                    Platform::prepareChild(&ffmpeg);
+                    ffmpeg.setProcessChannelMode(QProcess::MergedChannels);
+                    ffmpeg.start(m_backend.ffmpegExecutable(),
+                                 {QStringLiteral("-hide_banner"), QStringLiteral("-nostdin"), QStringLiteral("-loglevel"), QStringLiteral("error"),
+                                  QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                                  QStringLiteral("color=c=black:s=720x%1:r=25,drawbox=x=0:y=0:w=iw:h=32:color=red:t=fill").arg(c.height),
+                                  QStringLiteral("-frames:v"), QStringLiteral("4"), QStringLiteral("-vf"), plan.filter, QStringLiteral("-an"),
+                                  QStringLiteral("-f"), QStringLiteral("rawvideo"), QStringLiteral("-flush_packets"), QStringLiteral("1"), feed.url()});
+                    ffmpeg.waitForFinished(20000);
+                    QElapsedTimer waited;
+                    waited.start();
+                    quint64 sequence = 0;
+                    while (!(got = feed.latest(&frame, &sequence)) && waited.elapsed() < 3000) {
+                        QThread::msleep(20);
+                    }
+                }
+                const int top = got ? frame.yLine(0)[360] : -1;
+                const int row40 = got && frame.height > 40 ? frame.yLine(40)[360] : -1;
+                const int last = got ? frame.yLine(frame.height - 1)[360] : -1;
+                const bool topOk = c.wantTopRed ? (top >= 280 && top <= 380) : (top >= 56 && top <= 72);
+                const bool ok = got && frame.height == c.wantHeight && frame.lines == c.wantLines && frame.vbiRows == c.wantVbi && topOk
+                                && row40 >= 56 && row40 <= 72 && last >= 56 && last <= 72;
+                feedOk = feedOk && ok;
+                seen << QStringLiteral("720x%1 kept %2: %3x%4 lines %5 vbi %6, Y top %7 row 40 %8 last %9")
+                            .arg(c.height).arg(c.keptVbiRows).arg(frame.width).arg(frame.height).arg(frame.lines).arg(frame.vbiRows)
+                            .arg(top).arg(row40).arg(last);
+                if (ok && c.height == 512) {
+                    ntscVbi = frame;
+                }
+            }
+            bool scopesOk = false;
+            if (ntscVbi.isValid()) {
+                // the same frame with black VBI rows: what the VBI rows add
+                Scopes::Frame plain = ntscVbi;
+                for (int line = 0; line < plain.vbiRows; ++line) {
+                    std::fill_n(plain.y.begin() + qsizetype(line) * plain.width, plain.width, uint16_t(64));
+                    std::fill_n(plain.cb.begin() + qsizetype(line) * (plain.width / 2), plain.width / 2, uint16_t(512));
+                    std::fill_n(plain.cr.begin() + qsizetype(line) * (plain.width / 2), plain.width / 2, uint16_t(512));
+                }
+                const auto drawn = [this](const Scopes::Frame& frame, Scopes::Type type, bool full) {
+                    Scopes::Settings settings;
+                    settings.type = type;
+                    settings.palette = palette();
+                    settings.vecFullArea = full;
+                    settings.paradeFullArea = full;
+                    return Scopes::render(frame, settings, QSize(480, 360));
+                };
+                const bool waveform = drawn(ntscVbi, Scopes::Type::Waveform, false) != drawn(plain, Scopes::Type::Waveform, false);
+                const bool vectorActive = drawn(ntscVbi, Scopes::Type::Vectorscope, false) == drawn(plain, Scopes::Type::Vectorscope, false);
+                const bool vectorFull = drawn(ntscVbi, Scopes::Type::Vectorscope, true) != drawn(plain, Scopes::Type::Vectorscope, true);
+                const bool paradeActive = drawn(ntscVbi, Scopes::Type::RgbParade, false) == drawn(plain, Scopes::Type::RgbParade, false);
+                const bool paradeFull = drawn(ntscVbi, Scopes::Type::RgbParade, true) != drawn(plain, Scopes::Type::RgbParade, true);
+                Scopes::Settings video;
+                video.type = Scopes::Type::Video;
+                const QSize videoSize = Scopes::render(ntscVbi, video, QSize(640, 360)).size();
+                scopesOk = waveform && vectorActive && vectorFull && paradeActive && paradeFull && videoSize == QSize(450, 360);
+                seen << QStringLiteral("waveform has VBI %1, vectorscope Active without %2 / Full with %3, parade Active without %4 / Full with %5, Video %6x%7")
+                            .arg(waveform).arg(vectorActive).arg(vectorFull).arg(paradeActive).arg(paradeFull)
+                            .arg(videoSize.width()).arg(videoSize.height());
+            }
+            check(QStringLiteral("Scopes with the VBI rows: the feed keeps 720x608 / 720x512 whole, the scopes read them"),
+                  feedOk && scopesOk, seen.join(QStringLiteral(" | ")));
         }
         // the DeckLink VBI frame (ffmpeg-ma's vbi_frame, vrecord patch 0104):
         // the bundled ffmpeg-ma has the option, the rows per mode (32 PAL, 26

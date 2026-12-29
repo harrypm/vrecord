@@ -163,6 +163,18 @@ public:
     // ffmpeg and input); the dshow input's, for short
     bool ffmpegHasDemuxerOption(const QString& demuxer, const QString& option) const;
     bool ffmpegHasDshowOption(const QString& option) const;
+    // the scopes' feed for a source (scopeFeedArguments; the self-test): the
+    // frames' raster on the feed, the source's rows and VBI rows as the
+    // scopes are told, and the ffmpeg filter that makes the frames. Empty
+    // filter: no feed. Arguments as scopeFeedArguments'
+    struct ScopeFeedPlan {
+        int width = 0;
+        int height = 0;
+        int sourceHeight = 0;
+        int vbiRows = 0;
+        QString filter;
+    };
+    static ScopeFeedPlan scopeFeedPlan(int sourceWidth, int sourceHeight, int bits, const QString& vbiCrop = {}, int keptVbiRows = 0);
     // the DeckLink VBI frame's rows above the picture for a capture in this
     // mode: 32 (PAL) or 26 (NTSC) with DECKLINK_VBI_FRAME on and an ffmpeg-ma
     // that has vbi_frame (vrecord patch 0104); 0 for any other mode or with
@@ -198,11 +210,13 @@ signals:
     // is known now: the display aspect may follow)
     void uvcRasterLearned();
     // a preview starts with the scopes' feed: its frames' raster, and the
-    // source's size as far as it is known before ffmpeg opens it
-    void scopeFeedStarted(int width, int height, int sourceWidth, int sourceHeight, int bits);
+    // source's size as far as it is known before ffmpeg opens it; vbiRows:
+    // the source's top rows that are VBI lines the scopes read (0: the
+    // picture only)
+    void scopeFeedStarted(int width, int height, int sourceWidth, int sourceHeight, int bits, int vbiRows);
     // the source's real size: when ffmpeg opened it, and when it switched
     // (PAL 576 <-> NTSC 480 / 486 followed live)
-    void scopeSourceChanged(int sourceWidth, int sourceHeight);
+    void scopeSourceChanged(int sourceWidth, int sourceHeight, int vbiRows);
     // UVC preview of an SD raster: the field order the picture shows (idet
     // single-frame votes): "tff", "bff" or "prog", once it is clear
     void uvcFieldOrderDetected(const QString& order, const QString& detail);
@@ -298,7 +312,15 @@ private:
     // bits: the capture's own depth (8: UVC 4:2:2, 10: the DeckLink card's)
     // vbiCrop: the filter that takes the source's VBI frame down to its
     // picture (empty: VideoModes::vbiCropFilter, the VBI pin mode rasters')
-    QStringList scopeFeedArguments(int sourceWidth, int sourceHeight, int bits, const QString& vbiCrop = {});
+    // keptVbiRows: the scopes read the source's VBI rows too, as the preview
+    // shows them - sourceHeight is then the whole frame (720x608 / 720x512)
+    // and this many of its top rows are VBI lines; 0: the crop takes them off
+    QStringList scopeFeedArguments(int sourceWidth, int sourceHeight, int bits, const QString& vbiCrop = {}, int keptVbiRows = 0);
+    // a UVC source's raster (opened, or switched while it runs) to the
+    // scopes (scopeSourceChanged): the whole frame while their feed keeps
+    // the VBI rows, else the picture
+    void reportScopeSource(int rasterWidth, int rasterHeight);
+    bool m_scopeKeepsVbi = false;     // the running feed keeps the VBI rows
     quint64 m_previewGeneration = 0;  // previewGeneration()
     // WSS rows: the preview pipe carries the input's first 2 lines at full
     // width under the picture (PAL only); stripped before display

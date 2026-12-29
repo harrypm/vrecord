@@ -88,11 +88,12 @@ QImage renderRgbParade(const Frame& frame, const Settings& settings, const QSize
     const qint32 sectionCount = sections.size();
 
     if (frame.isValid()) {
-        // Area: Active (the 704 active samples) / Full
+        // Area: Active (the 704 active samples of the picture's lines, no VBI
+        // rows) / Full (every sample of every row)
         const qint32 edge = settings.paradeFullArea ? 0 : static_cast<qint32>(std::lround(8.0 * frame.width / std::max(1, frame.sourceWidth)));
         qint32 sourceXStart = qBound<qint32>(0, edge, frame.width - 1);
         qint32 sourceXEnd = qBound<qint32>(sourceXStart + 1, frame.width - edge, frame.width);
-        const qint32 sourceYStart = 0;
+        const qint32 sourceYStart = settings.paradeFullArea ? 0 : qBound<qint32>(0, frame.vbiRows, frame.height - 1);
         const qint32 sourceYEnd = frame.height;
 
         const qint32 sourceWidth = qMax<qint32>(1, sourceXEnd - sourceXStart);

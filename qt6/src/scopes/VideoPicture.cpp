@@ -72,12 +72,18 @@ inline uint16_t code(uint16_t v) {
     return std::min<uint16_t>(v, 1023);
 }
 
-// SD: the Aspect choice the frame carries (4:3 when not known); HD: square pixels
+// SD: the Aspect choice the frame carries (4:3 when not known) - the
+// picture's, so VBI rows above it make the frame that much taller, as the
+// input preview shows it; HD: square pixels
 double displayAspect(const Frame& frame) {
     if (frame.lines == 0) {
         return frame.height > 0 ? double(frame.width) / frame.height : 16.0 / 9.0;
     }
-    return frame.displayAspect > 0.0 ? frame.displayAspect : 4.0 / 3.0;
+    const double picture = frame.displayAspect > 0.0 ? frame.displayAspect : 4.0 / 3.0;
+    if (frame.vbiRows > 0 && frame.vbiRows < frame.height) {
+        return picture * (frame.height - frame.vbiRows) / frame.height;
+    }
+    return picture;
 }
 
 }  // namespace

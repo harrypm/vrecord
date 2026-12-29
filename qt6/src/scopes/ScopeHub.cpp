@@ -12,6 +12,7 @@
 
 #include <QTimer>
 
+#include <algorithm>
 #include <cmath>
 
 void ScopeRenderWorker::render(const QVector<Job>& jobs, bool force) {
@@ -68,22 +69,20 @@ QString ScopeHub::feedUrl() const {
     return m_feed->url();
 }
 
-int ScopeHub::linesFor(int sourceHeight) {
-    return (sourceHeight >= 570 && sourceHeight <= 580) ? 625 : (sourceHeight >= 480 && sourceHeight <= 490) ? 525 : 0;
-}
-
-void ScopeHub::expect(int width, int height, int sourceWidth, int sourceHeight, int bits) {
+void ScopeHub::expect(int width, int height, int sourceWidth, int sourceHeight, int bits, int vbiRows) {
     m_width = sourceWidth;
     m_height = sourceHeight;
-    m_lines = linesFor(sourceHeight);
-    m_feed->expect(width, height, sourceWidth, sourceHeight, bits);
+    m_vbiRows = std::max(0, vbiRows);
+    m_lines = ScopeFeed::linesFor(sourceHeight - m_vbiRows);
+    m_feed->expect(width, height, sourceWidth, sourceHeight, bits, m_vbiRows);
 }
 
-void ScopeHub::setSource(int sourceWidth, int sourceHeight) {
+void ScopeHub::setSource(int sourceWidth, int sourceHeight, int vbiRows) {
     m_width = sourceWidth;
     m_height = sourceHeight;
-    m_lines = linesFor(sourceHeight);
-    m_feed->setSource(sourceWidth, sourceHeight);
+    m_vbiRows = std::max(0, vbiRows);
+    m_lines = ScopeFeed::linesFor(sourceHeight - m_vbiRows);
+    m_feed->setSource(sourceWidth, sourceHeight, m_vbiRows);
     refresh();
 }
 
@@ -100,6 +99,7 @@ void ScopeHub::inject(const Scopes::Frame& frame) {
     m_width = frame.width;
     m_height = frame.height;
     m_lines = frame.lines;
+    m_vbiRows = frame.vbiRows;
     ++m_injectedFrames;
     m_feed->inject(frame);
 }
@@ -168,7 +168,11 @@ void ScopeHub::updateStatus() {
         const QString standard = m_lines == 625 ? QStringLiteral("625 lines (PAL)")
                                  : m_lines == 525 ? QStringLiteral("525 lines (NTSC)")
                                                   : QStringLiteral("HD, half size");
-        text = QStringLiteral("%1x%2, %3 - %4 frames/s").arg(m_width).arg(m_height).arg(standard).arg(rate, 0, 'f', 1);
+        // with the VBI lines: "720x608 (32 VBI rows + 576), 625 lines (PAL)"
+        const QString size = m_vbiRows > 0 && m_lines
+            ? QStringLiteral("%1x%2 (%3 VBI rows + %4)").arg(m_width).arg(m_height).arg(m_vbiRows).arg(m_height - m_vbiRows)
+            : QStringLiteral("%1x%2").arg(m_width).arg(m_height);
+        text = QStringLiteral("%1, %2 - %3 frames/s").arg(size, standard).arg(rate, 0, 'f', 1);
     }
     if (text != m_status) {
         m_status = text;

@@ -11,6 +11,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
 
@@ -49,19 +50,26 @@ QString ScopeFeed::url() const {
     return m_port ? QStringLiteral("tcp://127.0.0.1:%1").arg(m_port) : QString();
 }
 
-void ScopeFeed::expect(int width, int height, int sourceWidth, int sourceHeight, int bits) {
+void ScopeFeed::expect(int width, int height, int sourceWidth, int sourceHeight, int bits, int vbiRows) {
     QMutexLocker lock(&m_mutex);
     m_bits = bits > 8 ? 10 : 8;
     m_width = width;
     m_height = height;
     m_sourceWidth = sourceWidth > 0 ? sourceWidth : width;
     m_sourceHeight = sourceHeight > 0 ? sourceHeight : height;
+    m_sourceVbiRows = std::max(0, vbiRows);
 }
 
-void ScopeFeed::setSource(int sourceWidth, int sourceHeight) {
+void ScopeFeed::setSource(int sourceWidth, int sourceHeight, int vbiRows) {
     QMutexLocker lock(&m_mutex);
     m_sourceWidth = sourceWidth;
     m_sourceHeight = sourceHeight;
+    m_sourceVbiRows = std::max(0, vbiRows);
+}
+
+// the standard of an SD picture of this many rows: 625, 525, or 0 (not SD)
+int ScopeFeed::linesFor(int pictureHeight) {
+    return (pictureHeight >= 570 && pictureHeight <= 580) ? 625 : (pictureHeight >= 480 && pictureHeight <= 490) ? 525 : 0;
 }
 
 void ScopeFeed::setDisplayAspect(double aspect) {
@@ -96,12 +104,15 @@ bool ScopeFeed::latest(Scopes::Frame* out, quint64* sequence) const {
     if (width <= 0 || height <= 0 || m_latest.size() < Scopes::frameBytes(width, height, bits)) {
         return false;
     }
-    // SD (720 x 576 on the feed): the source's own lines are the top ones
-    const bool sd = width == 720 && height == 576 && m_sourceHeight > 0 && m_sourceHeight <= 576;
+    // SD (720 x 576 on the feed, 720 x 608 with the VBI rows): the source's
+    // own lines are the top ones, its VBI rows (if any) first
+    const bool sd = width == 720 && (height == 576 || height == 608) && m_sourceHeight > 0 && m_sourceHeight <= height;
     const int lines = sd ? m_sourceHeight : height;
+    const int vbiRows = sd && m_sourceVbiRows < lines ? m_sourceVbiRows : 0;
     out->width = width;
     out->height = lines;
-    out->lines = (m_sourceHeight >= 570 && m_sourceHeight <= 580) ? 625 : (m_sourceHeight >= 480 && m_sourceHeight <= 490) ? 525 : 0;
+    out->lines = linesFor(m_sourceHeight - vbiRows);
+    out->vbiRows = out->lines ? vbiRows : 0;
     out->sourceWidth = sd ? 720 : m_sourceWidth;
     out->displayAspect = out->lines ? m_displayAspect : 0.0;
     out->sequence = m_sequence;
