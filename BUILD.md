@@ -222,6 +222,12 @@ Each line is released on its own, from its own tag.
    - Publishing starts *Build and Release*. It builds and tests Windows, Linux and macOS (including the Apple-silicon builds, which only release runs use), then uploads the files, `SHA256SUMS.txt`, the screenshots and the notes into that release.
    - The tag must match its line's version. Pushing a tag alone builds nothing.
    - A `-suffix` (`v1.1.0-rc1`, `v2026.12.01-rc1-gtk`) is treated as a pre-release.
+   - **No GitHub runner.** GitHub's hosted Macs can run out of capacity. The job then ends with "The job was not acquired by Runner of type hosted even after multiple attempts", no step runs, *Create the release* is skipped, and the published release has no files. `Release/ci/release-fallback.py <tag>` finishes it from the machine that runs the local CI (decode-station: `gh` logged in, a Forgejo token):
+     - it uploads the files the run did build, and takes each file it did not from the newest successful local CI run (Forgejo `vrecord-ci`) whose commit is an ancestor of the tag and differs from it only under `Release/release-notes/`: the validated version commit before the notes commit;
+     - it writes `SHA256SUMS.txt`, the screenshots and the notes as *Create the release* does, with one line in the notes naming the files the local CI built;
+     - it stops when any job failed in a build or test step: it only stands in for missing runners.
+
+     `--dry-run` changes nothing on GitHub; `--notes-ref main` renders the notes as corrected on `main` after tagging. On decode-station the user timer `vrecord-release-fallback.timer` runs `--watch` every 20 minutes, so a release left without files is finished by itself.
 4. **Updates**: installed Qt6 copies offer the newest published, non-pre-release Qt6 release (Config → Updates). GTK packages are updated by hand.
 
 A manual run (*Actions → Build and Release → Run workflow*) with *create_release* and a tag name creates a missing tag on the chosen branch and releases it.

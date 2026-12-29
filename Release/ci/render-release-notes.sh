@@ -13,7 +13,7 @@ NOTES="${1:?notes file}" ; TAG="${2:?tag}" ; REPO="${3:?owner/repo}" ; shift 3
 title_of() {
     basename "$1" | sed -E 's/^screenshot-([0-9]+-)?//; s/\.png$//; s/-/ /g' \
         | awk '{ for (i = 1; i <= NF; i++) $i = toupper(substr($i, 1, 1)) substr($i, 2); print }' \
-        | sed -E 's/\bDv\b/DV/g; s/Decklink/DeckLink/g'
+        | sed -E 's/\bDv\b/DV/g; s/Decklink/DeckLink/g; s/\bUvc\b/UVC/g; s/\bAja\b/AJA/g'
 }
 # where the images are served from: IMAGE_BASE (e.g. the release-assets
 # branch, https://raw.githubusercontent.com/<repo>/release-assets/<tag>),
